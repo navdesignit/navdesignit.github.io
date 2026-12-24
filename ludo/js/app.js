@@ -4,7 +4,7 @@ import {
   createRoom, reduce, current, canKaboom, kaboomTokens, blastTargets, botAction, cleanName, moveVictims, playerByColor,
   BOX_EFFECTS, TIMERS, MAX_PLAYERS, square, isTurn, setArms, armsOf, ARMS, RING,
 } from './engine.js';
-import { CHARACTERS, CHAR_IDS, charForName, avatar, areBesties } from './characters.js';
+import { CHARACTERS, CHAR_IDS, charForName, avatar } from './characters.js';
 import { Board, TEAM, squareCenter } from './board.js';
 import { LocalRoom, OnlineRoom, onlineReady, validCode } from './net.js';
 import { sfx, fx, buzz, unlock, isMuted, setMuted, playMeme, MEMES } from './sound.js';
@@ -56,13 +56,23 @@ async function makeBoard() {
       const slow = new Promise((_, no) => setTimeout(() => no(new Error('three.js took too long')), 10000));
       const mod = await Promise.race([import('./board3d.js'), slow]);
       return new mod.Board3D($('#game'), { onTap: onTokenTap });
-    } catch (e) { console.warn('3D board unavailable, using the flat one:', e); }
+    } catch (e) {
+      console.warn('3D board unavailable, using the flat one:', e);
+      $('#game').classList.remove('webgl');
+      $$('#game > canvas.scene3d').forEach(c => c.remove());
+    }
   }
   return new Board($('#board'), { onTap: onTokenTap });
 }
-const board = await makeBoard();
-const is3D = !!board.giftShow;
-board.speed = SPEED;
+// The board loads in the background (three.js comes from a CDN): the menus work meanwhile, and
+// anything that needs the board waits for it.
+let board = null, is3D = false;
+const boardReady = makeBoard().then(b => { board = b; is3D = !!b.giftShow; b.speed = SPEED; return b; });
+async function needBoard() {
+  if (board) return board;
+  loading('Setting up the board…');
+  try { return await boardReady; } finally { loading(null); }
+}
 setFinisherEnv({ sfx, fx, buzz, speed: SPEED });
 
 // ---------------------------------------------------------------- helpers
@@ -134,6 +144,12 @@ function loading(text) {
   if (text) $('#loading-text').textContent = text;
 }
 
+// A character's perk (characters.js), as a small line for cards and lists. Everyone sees it, so it's no secret weapon.
+function perkTag(id) {
+  const k = (CHARACTERS[id] || {}).perk;
+  return k ? `<em class="perk">${k.icon} ${k.text}</em>` : '';
+}
+
 function shareUrl(code) { return `${location.origin}${location.pathname}?room=${code}`; }
 
 function setUrl(code) {
@@ -169,6 +185,7 @@ function refreshHome() {
 function goHome() {
   if (S.room) S.room.close();
   Object.assign(S, { room: null, mode: null, state: null, shown: null, queue: [], aiming: false });
+  $('#killshow').hidden = true; $('#unlock').hidden = true; // a show still playing doesn't cover the menu
   closeModal('modal-results');
   keepAwake(false);
   setUrl(null);
@@ -208,7 +225,7 @@ function renderProfile() {
     const t = taken[id];
     const lock = own && !ownerHere && id !== own;
     return `<button class="char-card ${id === chosen ? 'sel' : ''} ${t ? 'taken' : ''} ${lock ? 'locked' : ''}" data-char="${id}" style="--a:${c.accent}" ${t || lock ? 'disabled' : ''}>
-      ${avatar(id)}<b>${c.name}</b><small>${t ? `taken by ${esc(t.name)}` : `${c.emoji} ${c.title}`}</small></button>`;
+      ${avatar(id)}<b>${c.name}</b><small>${t ? `taken by ${esc(t.name)}` : `${c.emoji} ${c.title}`}</small>${perkTag(id)}</button>`;
   }).join('');
   const hint = $('#char-hint');
   if (own && !ownerHere) hint.innerHTML = `${CHARACTERS[own].emoji} That's you! You're <b>${CHARACTERS[own].name}</b>.`;
@@ -218,20 +235,25 @@ function renderProfile() {
   $('#btn-profile-go').disabled = !name;
 }
 
+let creating = false;
 async function profileGo() {
   const name = cleanName($('#name-input').value);
   if (!name) return;
   store.set('al_name', name);
   store.set('al_char', S.resolvedChar);
   if (S.profileMode === 'create') {
+    if (creating) return; // one room, however often Let's go! (or Enter) gets pressed
+    creating = true;
     loading('Creating room…');
     try {
       const room = await withTimeout(OnlineRoom.create(S.me, name, S.resolvedChar));
+      await boardReady; // the lobby is drawn through the board: keep the loader up until it's there
       setUrl(room.code);
       attachRoom(room, 'online');
     } catch (e) {
       info(explain(e, "Couldn't create a room"));
     }
+    creating = false;
     loading(null);
   } else {
     loading('Joining…');
@@ -253,7 +275,7 @@ function previewLocal() {
   let st = createRoom('LOCAL');
   S.seats.forEach((seat, i) => {
     if (seat.bot) return;
-    st = reduce(st, { type: 'join', uid: `p${i}`, name: seat.name || `Player ${i + 1}`, char: seat.char }) || st;
+    st = reduce(st, { type: 'join', uid: `p${i}`, name: cleanName(seat.name) || `Player ${i + 1}`, char: seat.char }) || st;
   });
   S.seats.forEach((seat, i) => {
     if (seat.bot) st = reduce(st, { type: 'bot', uid: st.host, botId: `p${i}` }) || st;
@@ -269,8 +291,8 @@ function renderLocal() {
     const locked = !seat.bot && charForName(seat.name) === id;
     return `<div class="seat" data-i="${i}">
       <button class="seat-face" data-cycle="${i}" ${locked || seat.bot ? 'disabled' : ''} aria-label="Change character">${avatar(id)}${locked ? '<i>🔒</i>' : ''}</button>
-      ${seat.bot ? `<div class="seat-name bot">${esc(p ? p.name : 'Bot')}</div>` :
-        `<input class="seat-name" data-name="${i}" maxlength="14" placeholder="Player ${i + 1} name" value="${esc(seat.name)}">`}
+      <div class="seat-main">${seat.bot ? `<div class="seat-name bot">${esc(p ? p.name : 'Bot')}</div>` :
+        `<input class="seat-name" data-name="${i}" maxlength="14" placeholder="Player ${i + 1} name" value="${esc(seat.name)}">`}${perkTag(p && p.char)}</div>
       ${S.seats.length > 2 ? `<button class="icon-btn small" data-remove="${i}" aria-label="Remove">✕</button>` : ''}
     </div>`;
   }).join('');
@@ -279,7 +301,11 @@ function renderLocal() {
   renderSettings($('#local-settings'), S.localSettings, true, false, v => { Object.assign(S.localSettings, v); renderLocal(); });
 }
 
-function startLocal(saved) {
+let starting = false;
+async function startLocal(saved) {
+  if (starting) return; // already waiting for the board: one game, however often Start gets tapped
+  starting = true;
+  try { await needBoard(); } finally { starting = false; }
   let st = saved;
   if (!st) {
     st = previewLocal();
@@ -324,7 +350,7 @@ function renderLobby(st) {
     const canPick = p.uid === S.me && !(charForName(p.name) === p.char);
     slots.push(`<div class="lp ${p.uid === S.me ? 'me' : ''}" style="--a:${CHARACTERS[p.char].accent}">
       <button class="lp-face" ${canPick ? 'data-repick' : 'disabled'} aria-label="Change character">${avatar(p.char)}</button>
-      <div><b>${esc(p.name)}${p.uid === S.me ? ' (you)' : ''}</b><small>${CHARACTERS[p.char].emoji} ${CHARACTERS[p.char].title}${st.host === p.uid ? ' · 👑 host' : ''}</small></div>
+      <div><b>${esc(p.name)}${p.uid === S.me ? ' (you)' : ''}</b><small>${CHARACTERS[p.char].emoji} ${CHARACTERS[p.char].title}${st.host === p.uid ? ' · 👑 host' : ''}</small>${perkTag(p.char)}</div>
       <span class="dot ${online ? 'on' : ''}"></span>
       ${host && p.bot ? `<button class="icon-btn small" data-kick="${esc(p.uid)}" aria-label="Remove bot">✕</button>` : ''}
     </div>`);
@@ -377,6 +403,7 @@ async function pump() {
   if (S.pumping) return;
   S.pumping = true;
   try {
+    if (!board) await boardReady;
     while (S.queue.length) {
       const st = S.queue.shift();
       const fast = S.queue.length > 2 || document.hidden;
@@ -389,6 +416,7 @@ async function pump() {
 }
 
 async function present(st, fast) {
+  const room = S.room;
   const prev = S.shown;
   setArms(armsOf(st));
   board.useArms(ARMS);
@@ -415,8 +443,11 @@ async function present(st, fast) {
   }
   board.setPlayers(st.players);
   const animate = !fast && prev && prev.phase !== 'lobby' && st.fx && st.fx.seq === prev.seq + 1;
-  if (prev && prev.phase === 'lobby' && st.fx) await playFx(st, prev, true);
-  else if (animate) { renderControls(st, true); await playFx(st, prev, false); }
+  try {
+    if (prev && prev.phase === 'lobby' && st.fx) await playFx(st, prev, true);
+    else if (animate) { renderControls(st, true); await playFx(st, prev, false); }
+  } catch (e) { recoverFx(e); } // a broken effect must never freeze the game: skip to the new state
+  if (S.room !== room) { resetFx(); return; } // left the game mid-show: its board and results stay off the screen
   S.shown = st;
   board.layout(st);
   renderChips(st);
@@ -425,6 +456,7 @@ async function present(st, fast) {
   const landu = player(st, landuUid(st));
   for (const [k, el] of board.els) el.classList.toggle('landu', !!landu && k.startsWith(`${landu.color}:`));
   if (animate && landu && landuUid(prev) !== landu.uid) await throneFx(player(prev, landuUid(prev)), landu);
+  if (S.room !== room) return;
   const turnChanged = !prev || prev.phase === 'lobby' || (current(prev) && current(prev).uid) !== (current(st) && current(st).uid);
   if (S.mode === 'online' && turnChanged && controls(st)) { sfx('turn'); buzz(60); }
   if (st.phase === 'over' && (!prev || prev.phase !== 'over')) showResults(st);
@@ -432,11 +464,26 @@ async function present(st, fast) {
 
 // ---------------------------------------------------------------- effects
 
+function recoverFx(e) {
+  console.error('An effect failed; showing the new state anyway:', e);
+  resetFx();
+}
+
+// Put away whatever a show that didn't reach its end left behind.
+function resetFx() {
+  $('#game').classList.remove('wapsi', 'quake'); // 'quake' would keep the 3D camera shaking for good
+  $('#countdown').className = 'countdown';
+  document.querySelectorAll('.kb-sig').forEach(el => el.remove());
+  endTension(null);
+  try { if (board.recover) board.recover(); else board.camera(null); } catch (e2) { /* keep going */ }
+}
+
 async function playFx(st, prev, intro) {
   if (intro) { board.layout(st); renderChips(st); }
-  const items = st.fx.items;
+  const items = st.fx.items, room = S.room;
   let lastBox = null;
   for (let i = 0; i < items.length; i++) {
+    if (S.room !== room) return; // left the game mid-show: skip what's left of it
     const f = items[i];
     switch (f.k) {
       case 'first':
@@ -506,10 +553,6 @@ async function playFx(st, prev, intro) {
         sfx('pop');
         await Promise.all([board.walkFly(f.c, f.t, f.to), board.walkFly(f.c2, f.t2, f.to2)]);
         break;
-      case 'betrayal':
-        sfx('sad'); buzz([60, 40, 60]);
-        await banner(`<span class="big-emoji">💔</span><b>BETRAYAL!</b><small>${nameOf(f.uid, st)} killed bestie ${nameOf(f.victim, st)}</small>`, 'box', 1600);
-        break;
       case 'fizzle':
         toast('💨 …but nothing happened');
         break;
@@ -548,7 +591,7 @@ async function playFx(st, prev, intro) {
         await banner(`<span class="big-emoji">🏆</span><b>${nameOf(f.uid, st)} is home!</b><small>${ordinal(f.place)} place</small>`, 'box', 1800);
         break;
       case 'pity':
-        toast(f.lucky ? '🍀 Lucky box: that roll was a free 6!' : `🙏 ${nameOf(f.uid, st)}: paanch baar nahi aaya… pity 6!`);
+        toast(f.lucky ? '🍀 Lucky box: that roll was a free 6!' : `🙏 ${nameOf(f.uid, st)}: kab se nahi aaya… pity 6!`);
         break;
       case 'freeze':
         sfx('ice');
@@ -624,6 +667,7 @@ async function sniperFx(box, f, st) {
 
 // 🔥 Hellfire: meteors rain down, two tokens burn and fly home (maybe yours).
 async function hellfireFx(f, st) {
+  endTension(null); // the fire decides, not the player: no "chhod diya" afterwards
   sfx('fire'); fx('whoa');
   banner(`<span class="big-emoji">🔥</span><b>HELLFIRE!</b><small>fire falls from the sky… ${f.hits.length} token${f.hits.length === 1 ? '' : 's'} won't make it</small>`, `box tier-legendary${is3D ? ' low' : ''}`, 1600);
   f.hits.forEach(h => chipFx(h.c, 'gasp', 3000));
@@ -634,22 +678,23 @@ async function hellfireFx(f, st) {
     await Promise.all(f.hits.map(h => board.flyHome(h.c, h.t)));
   }
   f.hits.forEach(h => chipFx(h.c, 'cry', 2500));
+  await unlockFx(player(st, f.uid), f.hits.filter(h => h.c !== f.c).length); // burnt enemies count as kills
 }
 
 // 🏠 Ghar Wapsi, the worst gift: every token on the track walks back to its yard, in slow motion,
 // in the rain, to a violin.
 async function wapsiFx(f, st) {
   endTension(null);
-  sfx('violin'); sfx('rain');
+  if (is3D) { sfx('violin'); sfx('rain'); } else sfx('sad'); // the violin and the rain are as long as the 3D show
   const game = $('#game');
   game.classList.add('wapsi');
-  banner(`<span class="big-emoji">🏠</span><b>GHAR WAPSI</b><small>sab ghar wapas… 😢 ${nameOf(f.uid, st)} sent everyone home</small>`, `box tier-cursed wapsi-card${is3D ? ' low' : ''}`, 4200);
-  for (const p of st.players) if (p.color) chipFx(p.color, 'cry', 9000);
+  banner(`<span class="big-emoji">🏠</span><b>GHAR WAPSI</b><small>sab ghar wapas… 😢 ${nameOf(f.uid, st)} sent everyone home</small>`, `box tier-cursed wapsi-card${is3D ? ' low' : ''}`, is3D ? 4200 : 2400);
+  for (const p of st.players) if (p.color) chipFx(p.color, 'cry', is3D ? 9000 : 3500);
   if (is3D) await board.wapsiShow(f, { hero: (player(st, f.uid) || {}).color });
   else {
     await sleep(600);
     for (const h of f.hits) { board.flyHome(h.c, h.t, 1100); await sleep(160); }
-    await sleep(1200);
+    await sleep(1400);
   }
   game.classList.remove('wapsi');
 }
@@ -916,29 +961,13 @@ function onKaboomBtn() {
   tension(st, S.shown);
 }
 
-async function onTokenTap({ t }) {
+function onTokenTap({ t }) {
   const st = S.state;
   const me = controls(st);
   if (!me || S.pumping) return;
   if (S.aiming) return act({ type: 'kaboom', uid: me.uid, token: t });
   if (st.phase !== 'move' || !st.movable.includes(t)) return;
-  const bestie = moveVictims(st, t).map(v => playerByColor(st, v.c)).find(v => v && areBesties(me.char, v.char));
-  if (bestie && !(await confirmBox(
-    `<div class="confirm-face">${face(bestie, 72)}</div><h3>Kill your bestie ${esc(bestie.name)}? 🥺</h3><p>Besties don't kill each other…</p>`,
-    'Yes, betray 😈', 'No, spare 🥺'))) return;
   act({ type: 'move', uid: me.uid, token: t });
-}
-
-function confirmBox(html, yes, no) {
-  return new Promise(resolve => {
-    $('#confirm-body').innerHTML = html;
-    $('#confirm-yes').textContent = yes;
-    $('#confirm-no').textContent = no;
-    const done = v => { closeModal('modal-confirm'); $('#confirm-yes').onclick = $('#confirm-no').onclick = null; resolve(v); };
-    $('#confirm-yes').onclick = () => done(true);
-    $('#confirm-no').onclick = () => done(false);
-    openModal('modal-confirm');
-  });
 }
 
 // Bots, and the turn timer for people who wander off.
@@ -960,7 +989,8 @@ function drive() {
   }
   // Auto-play when the turn timer runs out, or ~10s after the player's phone goes offline.
   const gone = S.mode === 'online' && S.presenceReady && !S.online.has(cur.uid) && Date.now() - S.seenAt > 10000 / SPEED;
-  if (((st.deadline && S.room.now > st.deadline + 800) || gone) && S.sentSeq !== st.seq) {
+  const late = st.deadline && S.room.now > st.deadline + 800 && Date.now() - S.idleAt > 1500 / SPEED;
+  if ((late || gone) && S.sentSeq !== st.seq) {
     S.sentSeq = st.seq;
     S.room.act({ type: 'timeout', turnNo: st.turnNo, phase: st.phase, seq: st.seq }).then(ok => { if (!ok) S.sentSeq = -1; });
   }
@@ -1073,7 +1103,7 @@ function tension(st, prev) {
     return;
   }
   if (!tenseKey) return;
-  const spared = prev && st.fx && st.fx.type === 'move' && killOptions(prev).length && !st.fx.items.some(f => f.k === 'kill');
+  const spared = prev && st.fx && st.fx.type === 'move' && killOptions(prev).length && !st.fx.items.some(f => f.k === 'kill' || f.k === 'hellfire' || f.k === 'wapsi');
   endTension(spared ? current(prev) : null);
 }
 
@@ -1147,7 +1177,6 @@ function showResults(st) {
     ['🤡', 'Biggest Landu', 'killed the most', top('deaths')],
     ['💣', 'Kaboom King', 'most bomb kills', top('boomKills')],
     ['😴', 'Sleepyhead', 'fell asleep the most', top('afk')],
-    ['💔', 'Backstabber', 'killed their bestie', top('betrayals')],
   ].filter(a => a[3]);
   const host = S.mode === 'local' || st.host === S.me;
   $('#results').innerHTML = `
@@ -1186,6 +1215,7 @@ async function openRoom(code) {
   try {
     const room = await withTimeout(OnlineRoom.open(code, S.me));
     if (!room) { loading(null); toast(`😕 Room ${esc(code)} not found`); return goHome(); }
+    await boardReady;
     setUrl(code);
     attachRoom(room, 'online');
   } catch (e) {
@@ -1245,7 +1275,7 @@ $('#form-code').onsubmit = e => {
 $('#btn-rules').onclick = $('#btn-menu-rules').onclick = () => { closeModal('modal-menu'); openModal('modal-rules'); };
 $$('[data-home]').forEach(b => { b.onclick = goHome; });
 $$('.modal').forEach(m => m.addEventListener('click', e => {
-  if (e.target === m && m.id !== 'modal-results' && m.id !== 'modal-confirm') m.hidden = true;
+  if (e.target === m && m.id !== 'modal-results') m.hidden = true;
   if (e.target.closest('[data-close]')) m.hidden = true;
 }));
 
@@ -1275,6 +1305,12 @@ $('#seats').addEventListener('input', e => {
     const locked = !seat.bot && charForName(seat.name) === p.char;
     btn.innerHTML = avatar(p.char) + (locked ? '<i>🔒</i>' : '');
     btn.disabled = locked || seat.bot;
+    const main = btn.closest('.seat').querySelector('.seat-main');
+    const label = main.querySelector('.seat-name.bot');
+    if (label) label.textContent = p.name;
+    const old = main.querySelector('.perk');
+    if (old) old.remove();
+    main.insertAdjacentHTML('beforeend', perkTag(p.char));
   });
 });
 $('#seats').addEventListener('click', e => {
@@ -1356,4 +1392,4 @@ const startCode = (params.get('room') || '').toUpperCase();
 if (validCode(startCode)) openRoom(startCode);
 
 // for tests / debugging in the console
-window.alquida = { S, board, squareCenter, isTurn, killShow, dude, throneFx, unlockFx, showCollection, playFx, present };
+window.alquida = { S, get board() { return board; }, boardReady, squareCenter, isTurn, killShow, dude, throneFx, unlockFx, showCollection, playFx, present };

@@ -76,15 +76,19 @@ function tableTex(round) {
   const g = x.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
   g.addColorStop(0, 'rgba(70,40,120,0.9)'); g.addColorStop(0.55, 'rgba(40,20,72,0.55)'); g.addColorStop(1, 'rgba(20,10,36,0)');
   x.fillStyle = g; x.fillRect(0, 0, n, n);
-  // a soft contact shadow under the board
-  x.filter = 'blur(28px)';
-  x.fillStyle = 'rgba(0,0,0,0.75)';
-  const b = n * 0.42;
+  // a soft contact shadow under the board. It's the blurred shadow of a shape drawn off the canvas:
+  // shadowBlur works in every browser, ctx.filter doesn't (Safari ignores it and paints a hard slab).
+  const b = n * 0.42, off = n * 2;
+  x.save();
+  x.shadowColor = 'rgba(0,0,0,0.75)';
+  x.shadowBlur = 56; // = blur(28px)
+  x.shadowOffsetX = off;
+  x.fillStyle = '#000';
   x.beginPath();
-  if (round) x.arc(n / 2, n / 2 + 10, b * 1.02, 0, Math.PI * 2);
-  else if (x.roundRect) x.roundRect(n / 2 - b, n / 2 - b + 14, b * 2, b * 2, 40); else x.rect(n / 2 - b, n / 2 - b + 14, b * 2, b * 2);
+  if (round) x.arc(n / 2 - off, n / 2 + 10, b * 1.02, 0, Math.PI * 2);
+  else if (x.roundRect) x.roundRect(n / 2 - b - off, n / 2 - b + 14, b * 2, b * 2, 40); else x.rect(n / 2 - b - off, n / 2 - b + 14, b * 2, b * 2);
   x.fill();
-  x.filter = 'none';
+  x.restore();
   // a scatter of faint sparkles on the cloth
   for (let i = 0; i < 260; i++) { x.fillStyle = `rgba(255,220,160,${Math.random() * 0.14})`; x.fillRect(Math.random() * n, Math.random() * n, 2, 2); }
   return texture(c);
@@ -150,7 +154,7 @@ function beamTex() {
 const bubbleMat = new THREE.ShaderMaterial({
   uniforms: { color: { value: new THREE.Color('#7fd8ff') }, time: { value: 0 } },
   vertexShader: 'varying vec3 vN; varying vec3 vV; void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
-  fragmentShader: 'uniform vec3 color; uniform float time; varying vec3 vN; varying vec3 vV; void main(){ float f = pow(1.0 - abs(dot(vN, vV)), 2.0); float band = 0.5 + 0.5 * sin(vN.y * 9.0 + time * 3.0); gl_FragColor = vec4(color * (0.5 + f + band * 0.15), 0.08 + 0.7 * f); }',
+  fragmentShader: 'uniform vec3 color; uniform float time; varying vec3 vN; varying vec3 vV; void main(){ float f = pow(1.0 - abs(dot(vN, vV)), 2.0); float band = 0.5 + 0.5 * sin(vN.y * 9.0 + time * 3.0); gl_FragColor = vec4(color * (0.5 + f + band * 0.15), 0.08 + 0.7 * f);\n#include <colorspace_fragment>\n}',
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
 });
 const iceMat = new THREE.MeshStandardMaterial({ color: '#cdefff', transparent: true, opacity: 0.55, roughness: 0.08, metalness: 0.1, emissive: '#5fb7ff', emissiveIntensity: 0.25, depthWrite: false });
@@ -221,9 +225,20 @@ export class Board3D {
     r.setPixelRatio(this.dpr);
     setMaxAniso(r.capabilities.getMaxAnisotropy());
     r.domElement.className = 'scene3d';
+    try { this.build3D(game); } catch (e) {
+      r.dispose(); r.forceContextLoss();
+      throw e; // app.js falls back to the flat board
+    }
+    // join the page only now that everything is built, so a failure above leaves the flat board showing
     game.prepend(r.domElement);
     game.classList.add('webgl');
+    game.addEventListener('pointerup', e => this.tap(e));
+    this.last = performance.now();
+    const loop = now => { requestAnimationFrame(loop); this.frame(now); };
+    requestAnimationFrame(loop);
+  }
 
+  build3D(game) {
     const S = this.scene = new THREE.Scene();
     S.background = gradientSky();
     this.eye = new THREE.PerspectiveCamera(FOV, 1, 0.1, 200);
@@ -259,12 +274,10 @@ export class Board3D {
     this.goal = { pos: new V3(0, 20, 20), look: new V3(), fov: FOV, k: 5 };
     this.shake = 0;
     this.frames = [];
+    this.q = 0; this.best = 0; this.calm = 0; this.retried = -1; // adaptive quality (see adapt)
+    this.probe = null; this.fill = false; this.capped = false;
     this.size = '';
-    game.addEventListener('pointerup', e => this.tap(e));
     this.useArms(4);
-    this.last = performance.now();
-    const loop = now => { requestAnimationFrame(loop); this.frame(now); };
-    requestAnimationFrame(loop);
   }
 
   // ---------- frame loop
@@ -272,13 +285,14 @@ export class Board3D {
   visible() { return this.game.classList.contains('on') && !document.hidden; }
 
   frame(now) {
-    const dt = Math.min(0.1, (now - this.last) / 1000 || 0.016);
+    const gap = now - this.last, dt = Math.min(0.1, gap / 1000 || 0.016);
     this.last = now;
-    if (!this.visible()) return;
+    if (gap > 2000 && !this.probe) this.capped = false; // back from the background: a frame-rate cap may have come or gone
+    if (!this.visible()) { this.frames.length = 0; return; }
     this.checkSize();
     const sdt = dt * this.speed;
     this.time += sdt;
-    for (const job of [...this.jobs]) job(sdt);
+    for (const job of [...this.jobs]) { try { job(sdt); } catch (e) { this.jobs.delete(job); console.error(e); } }
     for (const f of this.els.values()) { f.update(sdt); this.attachments(f, sdt); }
     this.updateGifts(sdt);
     this.updateTiles(sdt);
@@ -288,25 +302,86 @@ export class Board3D {
     this.updateYardGlow();
     this.updateMarkers();
     this.updateCamera(sdt);
+    this.adapt(dt); // before the draw: a new pixel ratio clears the canvas
     this.renderer.render(this.scene, this.eye);
-    this.adapt(dt);
   }
 
-  // Lower the resolution (then drop shadows) if the phone can't keep up.
+  // Lower the resolution (then drop shadows) if the phone really can't keep up, and step back up
+  // once it runs smoothly again. It goes by the median frame, so one-off hiccups (shaders compiling
+  // the first time a show plays) don't count.
+  // A steady 30 fps can mean two things: a frame-rate cap (iPhone Low Power Mode, a warm phone),
+  // where fewer pixels change nothing, or a phone that needs 17 to 33 ms a frame, which the screen
+  // rounds up to 33. So the first time it shows up the game tries the lowest resolution for a
+  // moment. Back at 60 fps: the pixels were the problem, and from then on 30 fps counts as too slow.
+  // Still 30: it's a cap, so the sharp picture comes back and stays.
   adapt(dt) {
     if (KEEP_QUALITY) return;
-    this.frames.push(dt);
-    if (this.frames.length < 90) return;
-    const avg = this.frames.reduce((a, b) => a + b, 0) / this.frames.length;
-    this.frames = [];
-    if (avg < 0.024) return;
-    if (this.dpr > 1.01) { this.dpr = Math.max(1, this.dpr - 0.25); this.renderer.setPixelRatio(this.dpr); this.size = ''; }
-    else if (this.renderer.shadowMap.enabled) { this.renderer.shadowMap.enabled = false; this.scene.traverse(o => { if (o.material) o.material.needsUpdate = true; }); }
+    const F = this.frames;
+    F.push(dt);
+    if (F.length < 90) return;
+    F.sort((a, b) => a - b);
+    const med = F[45], spread = F[67] - F[22];
+    F.length = 0;
+    const fast = med < 0.0185, at30 = Math.abs(med - 1 / 30) < 0.0025 && spread < 0.003;
+    const last = this.levels().length - 1, floor = last - 1; // floor: the lowest resolution, shadows still on
+    if (this.probe) {
+      if (fast) { this.probe = null; this.fill = true; this.calm = 0; }
+      else if (at30 || ++this.probe.n > 2) { const q = this.probe.from; this.probe = null; this.capped = true; this.setLevel(q); }
+      return;
+    }
+    if (at30 && !this.fill && !this.capped) {
+      if (this.q < floor) { this.probe = { from: this.q, n: 0 }; this.calm = 0; this.setLevel(floor); return; }
+      this.capped = true;
+    }
+    if (at30 && this.fill && this.q >= last) { this.fill = false; this.capped = true; this.calm = 0; this.setLevel(this.best); return; } // nothing left to drop and still 30: a cap after all
+    if (med >= 0.024 && !(at30 && !this.fill)) { this.calm = 0; this.quality(1); }
+    else if (fast || at30) { if (++this.calm >= 4) { this.calm = 0; this.quality(-1); } }
+    else this.calm = 0;
+  }
+
+  // Quality levels, best first: the full pixel ratio down to 1 in quarter steps, then no shadows.
+  // (A screen below 1, a zoomed-out desktop browser, keeps its own ratio: going "down" to 1 would add pixels.)
+  levels() {
+    const top = Math.min(2, window.devicePixelRatio || 1), low = Math.min(1, top), L = [];
+    for (let d = top; d > 1.01; d -= 0.25) L.push([d, true]);
+    L.push([low, true], [low, false]);
+    return L;
+  }
+
+  // One step down (1) or back up (-1). A level that was given a second chance and was still too slow doesn't get a third.
+  quality(step) {
+    const n = this.levels().length;
+    let q = Math.min(this.q, n - 1);
+    if (step > 0) { if (this.retried === q) this.best = Math.min(n - 1, q + 1); q = Math.min(n - 1, q + 1); }
+    else { q = Math.max(Math.min(this.best, n - 1), q - 1); if (q !== this.q) this.retried = q; }
+    this.setLevel(q);
+  }
+
+  setLevel(q) {
+    const L = this.levels();
+    q = Math.max(0, Math.min(L.length - 1, q));
+    if (q === this.q) return;
+    this.q = q;
+    const [d, shadows] = L[q];
+    if (Math.abs(d - this.dpr) > 0.001) this.setDpr(d);
+    if (shadows !== this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.enabled = shadows;
+      this.scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => { m.needsUpdate = true; }); });
+    }
+  }
+
+  // A new pixel ratio without re-framing the camera (that would cut short a close-up mid-show).
+  setDpr(d) {
+    this.dpr = d;
+    this.renderer.setPixelRatio(d);
+    const H = this.renderer.getSize(new THREE.Vector2()).y;
+    const scale = (H * d) / (2 * Math.tan((FOV * Math.PI) / 360));
+    this.parts.forEach(p => { p.mat.uniforms.scale.value = scale; });
   }
 
   checkSize() {
     const gr = this.game.getBoundingClientRect(), ar = this.anchor.getBoundingClientRect();
-    const key = [gr.width, gr.height, ar.left - gr.left, ar.top - gr.top, ar.width, ar.height, this.dpr, this.arms].map(Math.round).join();
+    const key = [gr.width, gr.height, ar.left - gr.left, ar.top - gr.top, ar.width, ar.height, this.arms].map(Math.round).join();
     if (key === this.size || !gr.width || !gr.height) return;
     this.size = key;
     this.fit(gr, ar);
@@ -391,7 +466,7 @@ export class Board3D {
   // like a TV serial (hard cut, then a slow push-in), null goes back to the whole board.
   camera(mode, sq, zoom = 2.3, rz = 0) {
     this.override = null;
-    if (!mode || !this.basePos) { if (this.basePos) this.setShot(this.basePos, this.baseLook, FOV, { k: 3.5 }); return; }
+    if (!mode || sq == null || !this.basePos) { if (this.basePos) this.setShot(this.basePos, this.baseLook, FOV, { k: 3.5 }); return; }
     const p = this.w(squareCenter(sq), TOP + 0.45);
     const dist = Math.max(3.2, this.baseDist / zoom);
     const yaw = (rz * Math.PI) / 180 * 1.6;
@@ -438,12 +513,15 @@ export class Board3D {
     const G = this.boardG;
     G.traverse(o => { if (o.geometry) o.geometry.dispose(); });
     G.clear();
+    (this.boardTex || []).forEach(t => t.dispose()); // the table and yard-glow pictures are drawn afresh for each board shape
+    this.boardTex = [];
     const L = this.L, five = this.arms === 5;
     const B = new Batch();
     const P = a => this.w(a, 0);
     // the slab and its table
     const tableSize = 60;
     const table = new THREE.Mesh(new THREE.PlaneGeometry(tableSize, tableSize), new THREE.MeshBasicMaterial({ map: tableTex(five), transparent: true, depthWrite: false }));
+    this.boardTex.push(table.material.map);
     table.rotation.x = -Math.PI / 2; table.position.y = -0.62;
     table.scale.setScalar((this.extent * 2.4) / (tableSize * 0.42 * 2));
     table.renderOrder = -1;
@@ -533,6 +611,7 @@ export class Board3D {
     // the yard glow for whoever's turn it is
     this.yardGlow = {};
     const gtex = glowFrame(five);
+    this.boardTex.push(gtex);
     for (const c of Object.keys(L.YARD_AT)) {
       const [x0, y0] = L.YARD_AT[c];
       const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: gtex, color: TEAM[c], transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 }));
@@ -728,7 +807,7 @@ export class Board3D {
 
   syncGifts(boxes) {
     const want = new Set(boxes);
-    for (const [sq, g] of this.gifts) if (!want.has(sq) && !g.opening) { this.giftG.remove(g.group); this.gifts.delete(sq); }
+    for (const g of [...this.gifts.values()]) if (!want.has(g.sq) && !g.opening) this.removeGift(g);
     const drop = this.giftsShown;
     for (const sq of want) if (!this.gifts.has(sq)) this.addGift(sq, drop);
     this.giftsShown = true;
@@ -878,14 +957,17 @@ export class Board3D {
   // Runs fn(u) every frame for ms (game time) and resolves when done. If the page goes to the
   // background (no frames) a timer finishes it, so the game never stalls.
   tween(ms, fn) {
-    return new Promise(res => {
-      if (document.hidden || ms < 5 || !this.visible()) { fn(1); res(); return; }
+    return new Promise((res, rej) => {
+      if (document.hidden || ms < 5 || !this.visible()) { try { fn(1); res(); } catch (e) { rej(e); } return; }
       let t = 0;
       const T = ms / 1000;
-      const done = () => { if (!this.jobs.has(job)) return; this.jobs.delete(job); fn(1); res(); };
-      const job = dt => { t += dt; if (t >= T) done(); else fn(t / T); };
+      // If fn throws, the tween ends and the show fails (app.js then skips to the new state),
+      // rather than throwing out of every frame and never finishing.
+      const step = u => { try { fn(u); return true; } catch (e) { this.jobs.delete(job); rej(e); return false; } };
+      const done = () => { if (!this.jobs.has(job)) return; this.jobs.delete(job); if (step(1)) res(); };
+      const job = dt => { t += dt; if (t >= T) done(); else step(t / T); };
       this.jobs.add(job);
-      fn(0);
+      step(0);
       setTimeout(done, (ms / this.speed) * 1.6 + 500);
     });
   }
@@ -1551,7 +1633,7 @@ export class Board3D {
     const f = this.els.get(`${c}:${t}`);
     if (!f) return;
     const p = f.root.position.clone();
-    this.camera('zoom', null, 2.7);
+    this.override = null;
     const near = this.basePos ? this.orbit(p.clone().add(new V3(0, 0.5, 0)), this.baseDist / 2.7, 0.8, 0) : null;
     if (near) this.setShot(near, p.clone().add(new V3(0, 0.6, 0)), FOV, { k: 5 });
     const clown = this.sprite(emojiTexture('🤡', 256), '#fff', 0.9, p.clone().add(new V3(0.5, 0.3, 0.3)));
@@ -1573,14 +1655,35 @@ export class Board3D {
     this.camera(null);
   }
 
+  // If a show throws (or its game is left before it ends), app.js calls this: normal lights, no scope,
+  // no close-up, nobody stuck mid-pose and no props left lying about. layout() then puts everything in place.
+  recover() {
+    this.mood_(null, 0);
+    this.scopeUI(false);
+    this.camera(null);
+    this.shake = 0;
+    for (const g of [...this.gifts.values()]) if (g.opening) this.removeGift(g); // layout() redraws the ones still in play
+    const keep = new Set();
+    for (const g of this.gifts.values()) keep.add(g.glow).add(g.lid);
+    for (const o of [...this.fxG.children]) if (!keep.has(o)) this.fxG.remove(o); // rings, meteors, bullets cut short
+    for (const f of this.els.values()) {
+      for (const c of ['hit', 'gasp', 'jump', 'spinning', 'fuse']) f.classList.remove(c);
+      f.baseExpr = 'idle'; f.setMode('idle'); f.yawTarget = 0;
+      f.rig.rotation.set(0, 0, 0);
+      if (f.att && f.att.rifle) f.att.rifle.visible = false;
+    }
+  }
+
   // Dim or tint the whole scene (Hellfire goes red-dark, Ghar Wapsi goes grey and cold).
   mood_(to, ms) {
+    const gen = this.moodGen = (this.moodGen || 0) + 1;
     const from = { hemi: this.hemi.intensity, sun: this.sun.intensity, hc: this.hemi.color.clone(), sc: this.sun.color.clone(), bg: this.bgTint || new THREE.Color('#ffffff') };
     const target = to === 'hell' ? { hemi: 0.95, sun: 1.5, hc: new THREE.Color('#ffa08a'), sc: new THREE.Color('#ff7a52'), bg: new THREE.Color('#ff6a5a') }
       : to === 'sad' ? { hemi: 1.15, sun: 1.1, hc: new THREE.Color('#b4bfd4'), sc: new THREE.Color('#c4d0e4'), bg: new THREE.Color('#8890a0') }
         : { hemi: 1.5, sun: 2.3, hc: new THREE.Color('#fff6ec'), sc: new THREE.Color('#fff1dc'), bg: new THREE.Color('#ffffff') };
     if (!this.skyBase) this.skyBase = this.scene.background;
     return this.tween(ms, u => {
+      if (gen !== this.moodGen) return; // a newer mood took over (an old fade can finish late when the tab was hidden)
       this.hemi.intensity = lerp(from.hemi, target.hemi, u); this.sun.intensity = lerp(from.sun, target.sun, u);
       this.hemi.color.copy(from.hc).lerp(target.hc, u); this.sun.color.copy(from.sc).lerp(target.sc, u);
       this.bgTint = from.bg.clone().lerp(target.bg, u);
@@ -1649,42 +1752,45 @@ export class Board3D {
       }
     };
     this.jobs.add(tears);
-    // first a close-up of whoever loses the most (the token closest to home; the opener's own wins a tie),
-    // standing in the rain, crying
-    const hero = figs.reduce((best, x) => (!best || x.h.from > best.h.from || (x.h.from === best.h.from && x.h.c === heroColor) ? x : best), null);
-    if (hero && this.basePos) {
-      this.override = true;
-      crying.add(hero.f);
-      const hp = hero.f.headWorld(new V3()), sc = hero.f.root.scale.x;
-      hp.y -= 0.3 * sc;
-      this.setShot(this.orbit(hp, 3 * sc, 0.3, 0), hp, 30, { k: 2 });
-      await this.wait(900);
-      this.setShot(this.orbit(hp, 2.35 * sc, 0.26, 0), hp, 30, { k: 0.9 });
-      await this.wait(1400);
-    } else await this.wait(800);
-    // then the camera slowly pulls back over the whole board while everyone trudges home
-    if (this.basePos) this.setShot(this.orbit(this.baseLook, this.baseDist, PITCH + 0.05, 0), this.baseLook, FOV, { k: 0.55 });
-    const walks = figs.map(({ h, k, f }) => (async () => {
-      const a = this.pos.get(k) || spot(h.c, h.from, h.t), b = spot(h.c, YARD, h.t);
-      const n = 12, half = n / 2, path = [];
-      for (let i = 0; i <= n; i++) path.push(i ? { x: lerp(a.x, b.x, i / n), y: lerp(a.y, b.y, i / n), s: 1 } : a);
-      await this.wait(Math.random() * 350);
-      crying.add(f);
-      await this.glide(k, path.slice(0, half + 1), 430, 0.03, { mode: 'sad' });
-      // halfway, one last look back at where they were
-      f.setMode('idle');
-      f.yawTarget = this.yawToward(f.yaw, a.x - b.x, a.y - b.y);
+    try {
+      // first a close-up of whoever loses the most (the token closest to home; the opener's own wins a tie),
+      // standing in the rain, crying
+      const hero = figs.reduce((best, x) => (!best || x.h.from > best.h.from || (x.h.from === best.h.from && x.h.c === heroColor) ? x : best), null);
+      if (hero && this.basePos) {
+        this.override = true;
+        crying.add(hero.f);
+        const hp = hero.f.headWorld(new V3()), sc = hero.f.root.scale.x;
+        hp.y -= 0.3 * sc;
+        this.setShot(this.orbit(hp, 3 * sc, 0.3, 0), hp, 30, { k: 2 });
+        await this.wait(900);
+        this.setShot(this.orbit(hp, 2.35 * sc, 0.26, 0), hp, 30, { k: 0.9 });
+        await this.wait(1400);
+      } else await this.wait(800);
+      // then the camera slowly pulls back over the whole board while everyone trudges home
+      if (this.basePos) this.setShot(this.orbit(this.baseLook, this.baseDist, PITCH + 0.05, 0), this.baseLook, FOV, { k: 0.55 });
+      const walks = figs.map(({ h, k, f }) => (async () => {
+        const a = this.pos.get(k) || spot(h.c, h.from, h.t), b = spot(h.c, YARD, h.t);
+        const n = 12, half = n / 2, path = [];
+        for (let i = 0; i <= n; i++) path.push(i ? { x: lerp(a.x, b.x, i / n), y: lerp(a.y, b.y, i / n), s: 1 } : a);
+        await this.wait(Math.random() * 350);
+        crying.add(f);
+        await this.glide(k, path.slice(0, half + 1), 430, 0.03, { mode: 'sad' });
+        // halfway, one last look back at where they were
+        f.setMode('idle');
+        f.yawTarget = this.yawToward(f.yaw, a.x - b.x, a.y - b.y);
+        await this.wait(700);
+        await this.glide(k, path.slice(half), 430, 0.03, { mode: 'sad' });
+        crying.delete(f);
+        f.yawTarget = 0;
+        f.setMode('idle');
+      })());
+      await Promise.all(walks);
       await this.wait(700);
-      await this.glide(k, path.slice(half), 430, 0.03, { mode: 'sad' });
-      crying.delete(f);
-      f.yawTarget = 0;
-      f.setMode('idle');
-    })());
-    await Promise.all(walks);
-    await this.wait(700);
-    this.jobs.delete(tears);
-    figs.forEach(({ f }) => { f.baseExpr = 'idle'; f.say('idle', 1); });
-    rain.stop();
+    } finally {
+      this.jobs.delete(tears);
+      figs.forEach(({ f }) => { f.baseExpr = 'idle'; f.say('idle', 1); });
+      rain.stop();
+    }
     await this.mood_(null, 1000);
     this.override = null;
     this.camera(null);
