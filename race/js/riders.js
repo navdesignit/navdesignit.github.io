@@ -2,9 +2,7 @@
 // Faces, names, weapons and trash talk all come from the Ludo game, so edit them there.
 // Here: the vehicles, their handling, and lines that only make sense on a road.
 
-import { CHARACTERS as LUDO_CHARS, CHAR_IDS as LUDO_IDS, avatar as ludoAvatar, faceMarkup as ludoFace, pickLine as ludoLine, charForName as ludoName, areBesties } from '../../ludo/js/characters.js';
-
-export { areBesties };
+import { CHARACTERS as LUDO_CHARS, CHAR_IDS as LUDO_IDS, avatar as ludoAvatar, faceMarkup as ludoFace, pickLine as ludoLine, charForName as ludoName } from '../../ludo/js/characters.js';
 
 // Two more friends race here too (the Ludo board stays at five): Lisa, the gang's
 // Agnica partner from Kazakhstan, and Jihye from Korea. Their faces are drawn in the

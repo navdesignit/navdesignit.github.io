@@ -8,8 +8,10 @@
 //
 // The gang: Ajay, Nav and Chechu are childhood friends from Indore. Vanshika is
 // a lawyer in Delhi and Ajay's wife. Liu is Nav's girlfriend, an artist from
-// China who learned all her Hindi from Nav. Liu and Vanshika are besties and
-// try not to kill each other.
+// China who learned all her Hindi from Nav.
+//
+// `perk` is a small head start that only that character gets (engine.js reads
+// `kabooms` and `pity`); `icon` and `text` are what players see on the card.
 
 // Indori banter the three boys throw at each other.
 const INDORI_KILL = [
@@ -37,6 +39,7 @@ export const CHARACTERS = {
     weapon: '🏏',
     accent: '#FF8A3D',
     aliases: [],
+    perk: { icon: '💣', text: 'Starts with 2 Kabooms', kabooms: 2 },
     lines: {
       kill: ['Ghar ja! 🏠', 'Boss move 😎', 'Chal be, jaldi chal 🏃', 'Chor aadmi! Ghar ja 🫵'],
       die: ['Arre yaar! 😤', 'Bhara baitha hai kya? 😤', 'Revenge loading… ⏳'],
@@ -60,6 +63,7 @@ export const CHARACTERS = {
     weapon: '🔫',
     accent: '#4DA3FF',
     aliases: ['navendu', 'navu'],
+    perk: { icon: '🙏', text: 'Pity 6 after 3 dry rolls, not 5', pity: 3 },
     lines: {
       kill: ['All according to plan 🧠', 'Ghar jao beta! 👋', 'Calculated 🧠'],
       die: ['This game is rigged! 😭', 'Who coded this?! Oh wait… me 😭', 'Bhara baitha hai kya? 😤'],
@@ -110,10 +114,6 @@ export const CHARACTERS = {
       threat: ['{n} ni ayega 😌', 'Ni ayenge {n}. Likh ke le lo ⚖️', '{n}? 1 in 6 chance. Relax 😌', 'Objection! {n} ni ayega 👩‍⚖️'],
     },
     to: {
-      liu: {
-        kill: ['Sorry Liu! 🥺 Rules are rules', 'Liu, I didn\'t want to 😭'],
-        die: ['Liu?! Hum dost the 🥺', 'Liu… et tu? 💔'],
-      },
       ajay: {
         kill: ['Ghar pe baat karte hain, Ajay 😌', 'Pati ho toh kya, rules are rules ⚖️'],
         die: ['Ajay. Ghar aao aaj 😤', 'Divorce papers ready hain ⚖️😂'],
@@ -135,10 +135,6 @@ export const CHARACTERS = {
       threat: ['Yeeeee don\'t come {n}! 🙏', '{n}? No no no. Kuttaaaa 😤'],
     },
     to: {
-      vanshika: {
-        kill: ['Sorry Vanshikaaaaa 😭 my hand slip!', 'Noooo not Vanshika! 🥺 Still friends?'],
-        die: ['Vanshikaaaa?! 🥺 Whyyyy', 'Okay okay… only you can do this 🥺'],
-      },
       nav: {
         kill: ['Sorry babyyy 😘 Chal dalleeee!', 'You teach me "dalle", now you go home 😂'],
         die: ['Naaaaav! Kuttaaaaa! 😤', 'Baby?! Bhavda sala! 😤'],
@@ -146,10 +142,6 @@ export const CHARACTERS = {
     },
   },
 };
-
-// Besties never hurt each other with a KABOOM, and bots avoid killing each other.
-export const BESTIES = [['liu', 'vanshika']];
-export const areBesties = (a, b) => BESTIES.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
 
 // A line for `id` to say. `targetId` (who they're talking to) can switch to special lines.
 export function pickLine(id, kind, targetId, rng = Math.random, vars = {}) {

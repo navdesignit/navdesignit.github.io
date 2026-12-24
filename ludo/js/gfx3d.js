@@ -237,6 +237,7 @@ void main() {
   float a = soft > 0.5 ? (1.0 - smoothstep(0.0, 1.0, r)) : (1.0 - step(1.0, r));
   if (a <= 0.01) discard;
   gl_FragColor = vec4(vTint, a * vAlpha);
+  #include <colorspace_fragment>
 }`;
 
 // A pool of points: sparks, dust, smoke, confetti. Updated on the CPU, drawn in one call.

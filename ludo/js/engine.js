@@ -6,7 +6,7 @@
 // That's the classic 4-arm board (52 squares). A 5-player game uses a 5-arm
 // board (65 squares), so the track runs 0–63 and home is 69. setArms() switches.
 
-import { CHARACTERS, CHAR_IDS, charForName, pickLine, areBesties } from './characters.js';
+import { CHARACTERS, CHAR_IDS, charForName, pickLine } from './characters.js';
 
 export const COLORS = ['red', 'green', 'yellow', 'blue', 'pink'];
 export const SEATS = { 2: ['red', 'yellow'], 3: ['red', 'green', 'yellow'], 4: ['red', 'green', 'yellow', 'blue'], 5: COLORS };
@@ -53,7 +53,7 @@ export const BOX_EFFECTS = {
   banana: { w: 3, tier: 'cursed', icon: '🍌', name: 'Banana peel', text: 'Banana peel! Slipped back 3' },
   sleepy: { w: 2, tier: 'cursed', icon: '💤', name: 'Sleeping pill', text: 'Sleeping pill… skips next turn' },
   snake: { w: 2, tier: 'cursed', icon: '🐍', name: 'Saanp', text: 'Saanp! Swallowed and spat back 6' },
-  wapsi: { w: 1, tier: 'cursed', icon: '🏠', name: 'Ghar Wapsi', text: 'Ghar wapsi! Every token on the track goes back to its yard' },
+  wapsi: { w: 1, tier: 'cursed', once: true, icon: '🏠', name: 'Ghar Wapsi', text: 'Ghar wapsi! Every token on the track goes back to its yard' },
 };
 export const TIERS = ['common', 'rare', 'epic', 'legendary', 'cursed'];
 
@@ -70,9 +70,13 @@ export function createRoom(code, at = 0) {
     v: 1, code, phase: 'lobby', host: null, seq: 0, createdAt: at,
     settings: { boxes: true, finish: 'first', timer: 30 },
     players: [], tokens: {}, turn: 0, turnNo: 0, dice: null, sixes: 0, movable: [],
-    boxes: [], shields: {}, ranks: [], deadline: null, fx: null, log: [],
+    boxes: [], shields: {}, ranks: [], spent: [], deadline: null, fx: null, log: [],
   };
 }
+
+// A character's perk, if it has one (see characters.js): { kabooms } to start with, { pity } dry rolls before the sorry-6.
+const perk = p => (CHARACTERS[p.char] || {}).perk || {};
+export const PITY = 5;
 
 function newPlayer(uid, name, bot) {
   return { uid, name, bot: !!bot, char: null, color: null, kabooms: 1, kills: 0, deaths: 0, boomKills: 0, booms: 0, skip: 0, afk: 0, done: false, dry: 0, lucky: false };
@@ -137,7 +141,7 @@ export function blastTargets(s, c, t) {
   const pos = s.tokens[c] && s.tokens[c][t];
   if (pos == null || !onTrack(pos)) return [];
   const sq = square(c, pos);
-  return tokensOnTrack(s).filter(h => h.c !== c && ring(h.sq, sq) <= BLAST && !shielded(s, h.c, h.t) && !besties(s, c, h.c))
+  return tokensOnTrack(s).filter(h => h.c !== c && ring(h.sq, sq) <= BLAST && !shielded(s, h.c, h.t))
     .map(h => ({ c: h.c, t: h.t, from: h.p }));
 }
 
@@ -161,12 +165,6 @@ function say(s, fx, p, kind, rng, to, vars) {
   const text = pickLine(p.char, kind, to && to.char, rng, vars);
   if (text) fx.push({ k: 'say', uid: p.uid, text, kind });
 }
-
-const besties = (s, c1, c2) => {
-  const a = playerByColor(s, c1);
-  const b = playerByColor(s, c2);
-  return !!(a && b && areBesties(a.char, b.char));
-};
 
 // Enemy tokens that token t would knock out by moving to step `to`.
 export function victimsAt(s, c, to) {
@@ -218,8 +216,9 @@ function spawnBox(s, rng) {
   }
 }
 
-function pickEffect(rng) {
-  const all = Object.entries(BOX_EFFECTS);
+// A gift marked `once` (Ghar Wapsi) comes up at most once a game: after that it's out of the draw.
+function pickEffect(s, rng) {
+  const all = Object.entries(BOX_EFFECTS).filter(([id, e]) => !(e.once && s.spent.includes(id)));
   let r = rng() * all.reduce((n, [, e]) => n + e.w, 0);
   for (const [id, e] of all) { if ((r -= e.w) < 0) return id; }
   return all[0][0];
@@ -291,10 +290,6 @@ function land(s, p, t, fx, rng, allowBox) {
       victim.deaths += 1; p.kills += 1;
       fx.push({ k: 'kill', c: h.c, t: h.t, from: h.p, by: c, sq });
       log(s, `⚔️ ${p.name} sent ${victim.name} home`);
-      if (areBesties(p.char, victim.char)) {
-        p.betrayals = (p.betrayals || 0) + 1;
-        fx.push({ k: 'betrayal', uid: p.uid, victim: victim.uid });
-      }
       firstVictim = firstVictim || victim;
       extra = true;
     }
@@ -302,7 +297,7 @@ function land(s, p, t, fx, rng, allowBox) {
   }
   if (allowBox && s.boxes.includes(sq)) {
     s.boxes = s.boxes.filter(b => b !== sq);
-    const e = pickEffect(rng);
+    const e = pickEffect(s, rng);
     fx.push({ k: 'box', c, t, e, sq, uid: p.uid });
     log(s, `${BOX_EFFECTS[e].icon} ${p.name}: ${BOX_EFFECTS[e].text}`);
     const r = openBox(s, p, t, e, fx, rng);
@@ -339,7 +334,7 @@ function openBox(s, p, t, e, fx, rng) {
       return land(s, p, t, fx, rng, false);
     }
     case 'magnet': { // the enemy token furthest along the ring gets dragged back 4 (it can't hurt anyone on the way)
-      const targets = tokensOnTrack(s).filter(h => h.c !== c && h.p >= 1 && h.p <= LAST_TRACK && !shielded(s, h.c, h.t) && !besties(s, c, h.c));
+      const targets = tokensOnTrack(s).filter(h => h.c !== c && h.p >= 1 && h.p <= LAST_TRACK && !shielded(s, h.c, h.t));
       if (!targets.length) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
       const top = Math.max(...targets.map(h => h.p));
       const h = pick(targets.filter(x => x.p === top), rng);
@@ -351,7 +346,7 @@ function openBox(s, p, t, e, fx, rng) {
     }
     case 'chori': {
       const foes = s.players.filter(q => q !== p && q.color && q.kabooms > 0);
-      if (!foes.length) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
+      if (!foes.length || p.kabooms >= MAX_KABOOMS) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; } // full up: nothing to steal into
       const q = pick(foes, rng);
       q.kabooms -= 1;
       p.kabooms = Math.min(MAX_KABOOMS, p.kabooms + 1);
@@ -376,6 +371,7 @@ function openBox(s, p, t, e, fx, rng) {
       const hits = tokensOnTrack(s).filter(h => !shielded(s, h.c, h.t));
       if (!hits.length) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
       for (const h of hits) s.tokens[h.c][h.t] = YARD;
+      s.spent.push('wapsi');
       fx.push({ k: 'wapsi', uid: p.uid, hits: hits.map(h => ({ c: h.c, t: h.t, from: h.p, sq: h.sq })) });
       log(s, `🏠 ${p.name} sent everyone back to their yards`);
       return {};
@@ -384,7 +380,9 @@ function openBox(s, p, t, e, fx, rng) {
       const pool = tokensOnTrack(s).filter(h => !shielded(s, h.c, h.t));
       const hits = [];
       for (let i = 0; i < 2 && pool.length; i++) hits.push(pool.splice(Math.floor(rng() * pool.length) % pool.length, 1)[0]);
-      const misses = [0, 1, 2, 3].map(() => Math.floor(rng() * RING) % RING);
+      const busy = new Set(tokensOnTrack(s).map(h => h.sq).concat(s.boxes)), empty = [], misses = [];
+      for (let sq = 0; sq < RING; sq++) if (!busy.has(sq)) empty.push(sq);
+      for (let i = 0; i < 4 && empty.length; i++) misses.push(empty.splice(Math.floor(rng() * empty.length) % empty.length, 1)[0]);
       for (const h of hits) {
         s.tokens[h.c][h.t] = YARD;
         playerByColor(s, h.c).deaths += 1;
@@ -410,9 +408,11 @@ function openBox(s, p, t, e, fx, rng) {
     case 'shield': s.shields[key(c, t)] = 1; return {};
     case 'bonus': return { extra: true };
     case 'sleepy': p.skip += 1; return {};
-    case 'recharge': p.kabooms = Math.min(MAX_KABOOMS, p.kabooms + 1); return {};
-    case 'sniper': { // a kill from anywhere (shields and besties excepted), with the usual extra roll
-      const targets = tokensOnTrack(s).filter(h => h.c !== c && !shielded(s, h.c, h.t) && !besties(s, c, h.c));
+    case 'recharge':
+      if (p.kabooms >= MAX_KABOOMS) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
+      p.kabooms += 1; return {};
+    case 'sniper': { // a kill from anywhere (shields excepted), with the usual extra roll
+      const targets = tokensOnTrack(s).filter(h => h.c !== c && !shielded(s, h.c, h.t));
       if (!targets.length) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
       const h = pick(targets, rng);
       const victim = playerByColor(s, h.c);
@@ -461,17 +461,17 @@ function doMove(s, p, t, fx, rng, at) {
 function doRoll(s, fx, rng, at) {
   const p = current(s);
   // A guaranteed 6 after five dead rolls stuck in the yard (so nobody sits out the whole game), or after a 🍀 box.
-  const forced = p.lucky || (p.dry || 0) >= 5;
+  const forced = p.lucky || (p.dry || 0) >= (perk(p).pity || PITY);
   const d = forced ? 6 : 1 + Math.floor(rng() * 6);
   s.dice = d;
-  s.sixes = d === 6 ? s.sixes + 1 : 0;
+  if (!forced) s.sixes = d === 6 ? s.sixes + 1 : 0; // a gifted 6 doesn't count toward three 6s
   fx.push({ k: 'dice', c: p.color, d, uid: p.uid });
+  if (forced) { fx.push({ k: 'pity', uid: p.uid, lucky: !!p.lucky }); p.lucky = false; }
   if (s.sixes >= 3) {
     fx.push({ k: 'greedy', uid: p.uid });
     log(s, `🐷 ${p.name} rolled three 6s — too greedy!`);
     return passTurn(s, fx, at);
   }
-  if (forced) { fx.push({ k: 'pity', uid: p.uid, lucky: !!p.lucky }); p.lucky = false; }
   const opts = movable(s, p.color, d);
   const stuck = s.tokens[p.color].every(x => x === YARD || x === HOME);
   p.dry = !opts.length && stuck ? (p.dry || 0) + 1 : 0;
@@ -540,11 +540,11 @@ const HANDLERS = {
     if (s.phase !== 'lobby' || a.uid !== s.host) return false;
     const n = s.players.length;
     if (n < 2) return false;
-    s.players.forEach((p, i) => Object.assign(p, newPlayer(p.uid, p.name, p.bot), { char: p.char, color: SEATS[n][i] }));
+    s.players.forEach((p, i) => Object.assign(p, newPlayer(p.uid, p.name, p.bot), { char: p.char, color: SEATS[n][i], kabooms: perk(p).kabooms || 1 }));
     setArms(n === 5 ? 5 : 4);
     s.tokens = {};
     s.players.forEach(p => { s.tokens[p.color] = [YARD, YARD, YARD, YARD]; });
-    s.ranks = []; s.shields = {}; s.boxes = []; s.turnNo = 0; s.log = [];
+    s.ranks = []; s.shields = {}; s.boxes = []; s.spent = []; s.turnNo = 0; s.log = [];
     if (s.settings.boxes) for (let i = 0; i < BOX_COUNT; i++) spawnBox(s, rng);
     const first = Math.floor(rng() * n) % n;
     fx.push({ k: 'first', uid: s.players[first].uid });
@@ -586,7 +586,7 @@ const HANDLERS = {
   },
   rematch(s, a, fx) {
     if (s.phase !== 'over' || a.uid !== s.host) return false;
-    Object.assign(s, { phase: 'lobby', tokens: {}, turn: 0, turnNo: 0, dice: null, sixes: 0, movable: [], boxes: [], shields: {}, ranks: [], deadline: null });
+    Object.assign(s, { phase: 'lobby', tokens: {}, turn: 0, turnNo: 0, dice: null, sixes: 0, movable: [], boxes: [], shields: {}, ranks: [], spent: [], deadline: null });
     s.players.forEach(p => { p.color = null; p.done = false; });
     fx.push({ k: 'rematch' });
   },
@@ -595,6 +595,19 @@ const HANDLERS = {
 // Apply one action. Returns the new state, or null if the action isn't allowed.
 // `a.seq` (optional) must match the state the sender was looking at, which stops
 // double taps and two phones both auto-playing the same bot turn.
+// About how long every phone spends playing these effects (3D board, normal speed). The turn timer
+// only starts once they're over, so a long gift show never eats the next player's turn.
+const SHOW_MS = { first: 1500, dice: 900, box: 2500, kill: 9000, kaboom: 6500, hellfire: 6700, wapsi: 10500, prank: 1700,
+  magnet: 1300, swap: 800, freeze: 1200, steal: 900, crown: 900, finish: 1800, greedy: 1500, nomove: 450, sleep: 400 };
+export function showMs(items) {
+  let ms = 0;
+  for (const f of items) {
+    ms += SHOW_MS[f.k] || 0;
+    if (f.k === 'move') ms += 300 + 200 * Math.min(12, Math.abs(f.to - f.from)) + (f.ride ? 500 : 0);
+  }
+  return ms;
+}
+
 export function reduce(state, a, rng = Math.random) {
   if (!state || !a || !HANDLERS[a.type]) return null;
   if (a.seq != null && a.seq !== state.seq) return null;
@@ -603,9 +616,11 @@ export function reduce(state, a, rng = Math.random) {
   s.shields = s.shields || {};
   s.boxes = s.boxes || [];
   s.log = s.log || [];
+  s.spent = s.spent || [];
   const fx = [];
   if (HANDLERS[a.type](s, a, fx, rng) === false) return null;
   if (s.phase === 'roll' && s.turnNo !== state.turnNo && rng() < 0.7) threatTalk(s, fx, rng);
+  if (s.deadline) s.deadline += showMs(fx); // every action that leaves a deadline has just set it afresh
   s.seq += 1;
   s.fx = { seq: s.seq, type: a.type, by: a.uid || null, items: fx };
   return s;
@@ -634,7 +649,6 @@ export function bestMove(s) {
       const sq = square(c, to);
       const victims = victimsAt(s, c, to);
       if (victims.length) score += 80 + victims.reduce((n, h) => n + h.p, 0);
-      if (victims.some(h => besties(s, c, h.c))) score -= 200; // besties don't kill each other
       if (isSafe(sq)) score += 12;
       if (s.boxes.includes(sq)) score += 8;
       if (!victims.length && danger(s, c, sq)) score -= 25 + to / 4;

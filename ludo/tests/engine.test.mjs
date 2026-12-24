@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createRoom, reduce, botAction, blastTargets, kaboomTokens, square, current, bestMove, moveVictims,
-  YARD, HOME, SAFE, setArms, BOX_EFFECTS, TIERS, BOX_COUNT, RING,
+  YARD, HOME, SAFE, setArms, BOX_EFFECTS, TIERS, BOX_COUNT, RING, MAX_KABOOMS, showMs, tokensOnTrack,
 } from '../js/engine.js';
 import { charForName, pickLine, CHARACTERS } from '../js/characters.js';
 
@@ -19,6 +19,9 @@ function lobby(names, settings = {}) {
   s = reduce(s, { type: 'settings', uid: 'u0', settings: { boxes: false, timer: 0, ...settings } });
   return s;
 }
+
+// Ajay and Nav have perks (2 Kabooms, an earlier pity 6); tests that count those use two characters without one.
+const PLAIN = ['Chechu', 'Liu'];
 
 function started(names, settings) {
   return reduce(lobby(names, settings), { type: 'start', uid: 'u0', at: 1 }, () => 0); // u0 goes first
@@ -141,7 +144,7 @@ test('"play till the last" keeps going after the first winner', () => {
 test('KABOOM: once per game, takes nearby enemies (even on safe squares) and the bomber', () => {
   // Red at step 9 (square 9). Yellow at square 8 (safe star, step 34) and square 11 (step 37).
   // Yellow at square 12 (step 38) is 3 away: out of range.
-  let s = setup(started(['Ajay', 'Nav']), { red: [9, 30, YARD, YARD], yellow: [34, 37, 38, YARD] });
+  let s = setup(started(PLAIN), { red: [9, 30, YARD, YARD], yellow: [34, 37, 38, YARD] });
   assert.deepEqual(kaboomTokens(s, 'red'), [0]);
   assert.equal(blastTargets(s, 'red', 0).length, 2);
   assert.equal(reduce(s, { type: 'kaboom', uid: 'u0', token: 1 }), null, 'nobody near token 1');
@@ -182,7 +185,7 @@ function rollFor(name) {
   throw new Error(name);
 }
 function openBoxWith(effectRoll) {
-  let s = setup(started(['Ajay', 'Nav']), { red: [10, YARD, YARD, YARD] });
+  let s = setup(started(PLAIN), { red: [10, YARD, YARD, YARD] });
   s.boxes = [square('red', 12)];
   const seq = [1 / 6 + 0.01, effectRoll];
   return reduce(s, { type: 'roll', uid: 'u0' }, () => (seq.length ? seq.shift() : 0.5));
@@ -259,33 +262,78 @@ test('rematch goes back to the lobby with the same crew', () => {
 
 test('trash talk depends on who you talk to', () => {
   const all = (id, kind, to) => new Set(Array.from({ length: 60 }, (_, i) => pickLine(id, kind, to, () => i / 60)));
-  const liuToVanshika = all('liu', 'kill', 'vanshika');
-  for (const line of liuToVanshika) assert.ok(CHARACTERS.liu.to.vanshika.kill.includes(line), line);
+  const liuToNav = all('liu', 'kill', 'nav');
+  for (const line of liuToNav) assert.ok(CHARACTERS.liu.to.nav.kill.includes(line), line);
   for (const line of all('liu', 'kill', 'ajay')) assert.ok(CHARACTERS.liu.lines.kill.includes(line));
+  for (const line of all('liu', 'kill', 'vanshika')) assert.ok(CHARACTERS.liu.lines.kill.includes(line), 'no special lines between Liu and Vanshika');
+  for (const line of all('vanshika', 'die', 'liu')) assert.ok(CHARACTERS.vanshika.lines.die.includes(line));
   assert.ok([...all('ajay', 'kill', 'nav')].some(l => l.includes('dalle')), 'Indore boys roast each other');
   assert.equal(pickLine('vanshika', 'threat', 'ajay', () => 0, { n: 4 }), '4 ni ayega 😌');
 });
 
-test('besties: KABOOM spares them, bots avoid killing them, betrayal is noticed', () => {
+test('no pacts: Liu and Vanshika hit each other like anyone else', () => {
   // Liu = red (start 0), Vanshika = green (start 13), Ajay = yellow (start 26).
   let s = setup(started(['Liu', 'Vanshika', 'Ajay']), {
     red: [9, YARD, YARD, YARD],
     green: [49, YARD, YARD, YARD],  // square (13+49)%52 = 10, next to Liu
     yellow: [37, YARD, YARD, YARD], // square 11
   });
-  assert.deepEqual(blastTargets(s, 'red', 0).map(v => v.c), ['yellow'], 'bomb spares the bestie');
+  assert.deepEqual(blastTargets(s, 'red', 0).map(v => v.c).sort(), ['green', 'yellow'], 'a bomb takes every neighbour');
 
-  // Liu rolls 1: token 0 would land on Vanshika (square 10); a 6 is not rolled so only that token moves.
-  let n = reduce(s, { type: 'roll', uid: 'u0' }, dice(1));
-  assert.equal(n.tokens.green[0], YARD, 'humans can still betray');
-  assert.ok(n.fx.items.some(f => f.k === 'betrayal'));
-  assert.ok(n.fx.items.some(f => f.k === 'say' && CHARACTERS.liu.to.vanshika.kill.includes(f.text)));
+  // Liu rolls 1: token 0 lands on Vanshika (square 10). A kill is just a kill.
+  const n = reduce(s, { type: 'roll', uid: 'u0' }, dice(1));
+  assert.equal(n.tokens.green[0], YARD);
+  assert.deepEqual(n.fx.items.filter(f => f.k !== 'dice' && f.k !== 'move' && f.k !== 'say').map(f => f.k), ['kill', 'extra']);
+  assert.ok(n.fx.items.some(f => f.k === 'say' && CHARACTERS.liu.lines.kill.includes(f.text)));
 
-  // Bot Liu with two choices: kill Vanshika, or walk another token. It walks.
+  // Bot Liu with two choices: kill Vanshika, or walk another token. It kills.
   s = setup(s, { red: [9, 20, YARD, YARD] });
   s.phase = 'move'; s.dice = 1; s.movable = [0, 1];
   assert.equal(moveVictims(s, 0).length, 1);
-  assert.equal(bestMove(s), 1);
+  assert.equal(bestMove(s), 0);
+
+  // Sniper and magnet pick her too (two players: Liu = red, Vanshika = yellow).
+  const duo = setup(started(['Liu', 'Vanshika']), { red: [10, YARD, YARD, YARD], yellow: [20, YARD, YARD, YARD] });
+  duo.boxes = [square('red', 12)];
+  const open = roll => { const seq = [1 / 6 + 0.01, roll]; return reduce(duo, { type: 'roll', uid: 'u0' }, () => (seq.length ? seq.shift() : 0.5)); };
+  assert.equal(open(rollFor('sniper')).tokens.yellow[0], YARD, 'sniped');
+  assert.equal(open(rollFor('magnet')).tokens.yellow[0], 16, 'dragged back 4');
+});
+
+test('Ghar Wapsi comes up once a game', () => {
+  const s = setup(started(['Chechu', 'Liu']), { red: [10, YARD, YARD, YARD], yellow: [20, YARD, YARD, YARD] });
+  s.boxes = [square('red', 12)];
+  const open = (st, roll) => { const seq = [1 / 6 + 0.01, roll]; return reduce(st, { type: 'roll', uid: 'u0' }, () => (seq.length ? seq.shift() : 0.5)); };
+  assert.deepEqual(s.spent, []);
+  const r = open(s, rollFor('wapsi'));
+  assert.ok(r.fx.items.some(f => f.k === 'wapsi'));
+  assert.deepEqual(r.spent, ['wapsi']);
+
+  // Same position again later in that game: whatever the gift dice say, it isn't Ghar Wapsi, and everything else still comes up.
+  const later = setup(r, { red: [10, YARD, YARD, YARD], yellow: [20, YARD, YARD, YARD] });
+  later.boxes = [square('red', 12)];
+  const seen = new Set();
+  for (let i = 0; i < 760; i++) seen.add(open(later, (i + 0.5) / 760).fx.items.find(f => f.k === 'box').e);
+  assert.ok(!seen.has('wapsi'));
+  assert.deepEqual([...seen].sort(), Object.keys(BOX_EFFECTS).filter(e => e !== 'wapsi').sort());
+  // …while a game that hasn't had it yet can still get it.
+  const fresh = new Set();
+  for (let i = 0; i < 760; i++) fresh.add(open(s, (i + 0.5) / 760).fx.items.find(f => f.k === 'box').e);
+  assert.ok(fresh.has('wapsi'));
+
+  // A Ghar Wapsi that hits nobody (everyone shielded) doesn't use it up.
+  const safe = JSON.parse(JSON.stringify(s));
+  safe.shields = { 'red:0': 1, 'yellow:0': 1 };
+  const dud = open(safe, rollFor('wapsi'));
+  assert.ok(dud.fx.items.some(f => f.k === 'fizzle'));
+  assert.deepEqual(dud.spent, []);
+
+  // A new game brings it back.
+  const over = JSON.parse(JSON.stringify(r)); over.phase = 'over';
+  let again = reduce(over, { type: 'rematch', uid: 'u0' });
+  assert.deepEqual(again.spent, []);
+  again = reduce(again, { type: 'start', uid: 'u0', at: 1 }, () => 0);
+  assert.deepEqual(again.spent, []);
 });
 
 test('threat taunt: the player one exact roll from death says the number', () => {
@@ -345,7 +393,7 @@ test('new gifts: sniper, jailbreak, freeze, lucky', () => {
 
 test('more gifts: snake, magnet, chori, badshah, prank', () => {
   for (const [id, e] of Object.entries(BOX_EFFECTS)) assert.ok(TIERS.includes(e.tier) && e.icon && e.name && e.text, id);
-  const s = setup(started(['Ajay', 'Nav']), { red: [10, 30, YARD, YARD], yellow: [20, 5, YARD, YARD] });
+  const s = setup(started(PLAIN), { red: [10, 30, YARD, YARD], yellow: [20, 5, YARD, YARD] });
   s.boxes = [square('red', 12)];
   // Two red tokens out, so the roll asks which one to move: token 0 walks onto the box.
   const open = (roll, st = s) => {
@@ -395,7 +443,7 @@ test('mass gifts: sab bahar, ghar wapsi, hellfire', () => {
 });
 
 test('pity six: five dead rolls stuck in the yard, then a guaranteed 6', () => {
-  let s = started(['Ajay', 'Nav']);
+  let s = started(PLAIN);
   for (let i = 0; i < 5; i++) {
     s = reduce(s, { type: 'roll', uid: 'u0' }, dice(2));
     assert.equal(s.players[0].dry, i + 1);
@@ -407,9 +455,129 @@ test('pity six: five dead rolls stuck in the yard, then a guaranteed 6', () => {
   assert.equal(s.players[0].dry, 0);
   assert.equal(s.tokens.red[0], 0, 'and the token came out');
   // A player with a token on the track is not stuck, so the counter stays at 0.
-  s = setup(started(['Ajay', 'Nav']), { red: [54, YARD, YARD, YARD] });
+  s = setup(started(PLAIN), { red: [54, YARD, YARD, YARD] });
   s = reduce(s, { type: 'roll', uid: 'u0' }, dice(5));
   assert.equal(s.players[0].dry, 0);
+});
+
+test('perks: Ajay starts with 2 Kabooms, Nav gets his pity 6 after 3 dead rolls', () => {
+  for (const [id, c] of Object.entries(CHARACTERS)) {
+    assert.equal(!!c.perk, id === 'ajay' || id === 'nav', `${id}: only Ajay and Nav have a perk`);
+    if (c.perk) assert.ok(c.perk.icon && c.perk.text, `${id}: the perk is spelled out for players`);
+  }
+  let s = started(['Ajay', 'Nav', 'Chechu', 'Vanshika', 'Liu']);
+  assert.deepEqual(s.players.map(p => p.kabooms), [2, 1, 1, 1, 1]);
+  assert.ok(s.players.every(p => !p.lucky && p.dry === 0));
+
+  // Ajay can bomb twice, then he's out like everyone else.
+  s = setup(started(['Ajay', 'Chechu']), { red: [9, 30, YARD, YARD], yellow: [34, 37, 38, YARD] });
+  s = reduce(s, { type: 'kaboom', uid: 'u0', token: 0 });
+  assert.equal(s.players[0].kabooms, 1);
+  s = setup(s, { red: [9, 30, YARD, YARD], yellow: [34, 37, 38, YARD] });
+  s = reduce(s, { type: 'kaboom', uid: 'u0', token: 0 });
+  assert.equal(s.players[0].kabooms, 0);
+  s = setup(s, { red: [9, 30, YARD, YARD], yellow: [34, 37, 38, YARD] });
+  assert.equal(reduce(s, { type: 'kaboom', uid: 'u0', token: 0 }), null);
+  // The perk comes back with a new game, and doesn't stack.
+  const over = JSON.parse(JSON.stringify(s)); over.phase = 'over';
+  let again = reduce(reduce(over, { type: 'rematch', uid: 'u0' }), { type: 'start', uid: 'u0', at: 1 }, () => 0);
+  assert.deepEqual(again.players.map(p => p.kabooms), [2, 1]);
+  again.phase = 'over';
+  again = reduce(reduce(again, { type: 'rematch', uid: 'u0' }), { type: 'start', uid: 'u0', at: 1 }, () => 0);
+  assert.deepEqual(again.players.map(p => p.kabooms), [2, 1]);
+
+  // Nav (u0) and Chechu (u1) both stuck in the yard, rolling 2s: Nav's 4th roll is a 6, Chechu's 6th.
+  s = started(['Nav', 'Chechu']);
+  for (let i = 0; i < 3; i++) {
+    s = reduce(s, { type: 'roll', uid: 'u0' }, dice(2));
+    assert.equal(s.players[0].dry, i + 1);
+    assert.equal(s.fx.items.find(f => f.k === 'dice').d, 2);
+    s = reduce(s, { type: 'roll', uid: 'u1' }, dice(2));
+  }
+  s = reduce(s, { type: 'roll', uid: 'u0' }, dice(2));
+  assert.equal(s.fx.items.find(f => f.k === 'dice').d, 6, "Nav's fourth roll is forced");
+  assert.ok(s.fx.items.some(f => f.k === 'pity' && !f.lucky));
+  assert.equal(s.tokens.red[0], 0, 'and the token came out');
+  assert.equal(current(s).uid, 'u0', 'with the usual extra roll for a 6');
+  s = reduce(s, { type: 'roll', uid: 'u0' }, dice(2)); // the extra roll: the token walks, the turn passes
+  assert.equal(current(s).uid, 'u1');
+  s = reduce(s, { type: 'roll', uid: 'u1' }, dice(2));
+  assert.equal(s.fx.items.find(f => f.k === 'dice').d, 2, "Chechu's fourth roll is still his own luck");
+  assert.equal(s.players[1].dry, 4);
+  // A natural roll is the same dice for everyone: the perk never touches it.
+  s = setup(started(['Nav', 'Chechu']), { red: [10, YARD, YARD, YARD] });
+  for (const d of [1, 2, 3, 4, 5, 6]) assert.equal(reduce(s, { type: 'roll', uid: 'u0' }, dice(d)).fx.items.find(f => f.k === 'dice').d, d);
+});
+
+test('gift edge cases: full Kaboom pocket, Hellfire misses, Lucky after two 6s', () => {
+  const s = setup(started(['Ajay', 'Nav']), { red: [10, 30, YARD, YARD], yellow: [20, 5, YARD, YARD] });
+  s.boxes = [square('red', 12)];
+  const open = (roll, st) => {
+    const seq = [roll];
+    const rolled = reduce(st, { type: 'roll', uid: 'u0' }, dice(2));
+    return reduce(rolled, { type: 'move', uid: 'u0', token: 0 }, () => (seq.length ? seq.shift() : 0.5));
+  };
+  const full = JSON.parse(JSON.stringify(s)); full.players[0].kabooms = MAX_KABOOMS; full.players[1].kabooms = 1;
+  let r = open(rollFor('chori'), full);
+  assert.ok(r.fx.items.some(f => f.k === 'fizzle'), 'chori with a full pocket does nothing');
+  assert.equal(r.players[0].kabooms, MAX_KABOOMS);
+  assert.equal(r.players[1].kabooms, 1, 'and the enemy keeps their Kaboom');
+  r = open(rollFor('recharge'), full);
+  assert.ok(r.fx.items.some(f => f.k === 'fizzle'), 'extra Kaboom with a full pocket says so');
+  assert.equal(r.players[0].kabooms, MAX_KABOOMS);
+  // Hellfire: the meteors that miss never land on anyone, on a gift, or twice on one square.
+  // Odd rounds feed the same number to every draw, so a square that wasn't taken out would come up again.
+  for (let k = 0; k < 40; k++) {
+    let n = 0;
+    const rng = () => (n++ === 0 ? rollFor('hellfire') : k % 2 ? k / 40 : ((k * 7 + n * 13) % 97) / 97);
+    const gifts = JSON.parse(JSON.stringify(s));
+    gifts.boxes = gifts.boxes.concat([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => (gifts.boxes[0] + 20 + i * 3) % 52).filter(sq => !tokensOnTrack(s).some(t => t.sq === sq)));
+    const rolled = reduce(gifts, { type: 'roll', uid: 'u0' }, dice(2));
+    const hh = reduce(rolled, { type: 'move', uid: 'u0', token: 0 }, rng);
+    const f = hh.fx.items.find(x => x.k === 'hellfire');
+    assert.ok(f && f.misses.length === 4);
+    // where everyone stood when the fire fell: who's still on the track, plus the two who got burnt
+    const stood = new Set([...tokensOnTrack(hh).map(t => t.sq), ...f.hits.map(t => t.sq)]);
+    assert.equal(stood.size, 4);
+    for (const sq of f.misses) assert.ok(!stood.has(sq), `miss on an empty square (${sq})`);
+    for (const sq of f.misses) assert.ok(!gifts.boxes.includes(sq), `miss not on a gift (${sq})`);
+    assert.equal(new Set(f.misses).size, 4, 'four different squares');
+  }
+  // Lucky after two natural 6s: the gifted 6 isn't greedy, and the Lucky is used up
+  let l = setup(started(['Ajay', 'Nav']), { red: [2, 20, YARD, YARD] });
+  l.boxes = [square('red', 14)];
+  l = reduce(l, { type: 'roll', uid: 'u0' }, dice(6));
+  l = reduce(l, { type: 'move', uid: 'u0', token: 0 });
+  assert.equal(l.tokens.red[0], 8);
+  l = reduce(l, { type: 'roll', uid: 'u0' }, dice(6));
+  const seq = [rollFor('lucky')];
+  l = reduce(l, { type: 'move', uid: 'u0', token: 0 }, () => (seq.length ? seq.shift() : 0.5));
+  assert.equal(l.players[0].lucky, true, 'second 6 opens the Lucky gift');
+  assert.equal(l.sixes, 2);
+  l = reduce(l, { type: 'roll', uid: 'u0' }, dice(2));
+  assert.equal(l.dice, 6, 'the gifted 6');
+  assert.ok(!l.fx.items.some(f => f.k === 'greedy'), 'a gifted 6 never makes you greedy');
+  assert.ok(l.fx.items.some(f => f.k === 'pity' && f.lucky));
+  assert.equal(l.players[0].lucky, false, 'Lucky is used up');
+});
+
+test('the turn timer starts after the show', () => {
+  let s = setup(started(['Ajay', 'Nav'], { timer: 15 }), { red: [10, 30, YARD, YARD], yellow: [20, 5, YARD, YARD] });
+  s.boxes = [square('red', 12)];
+  const rolled = reduce(s, { type: 'roll', uid: 'u0', at: 1000 }, dice(2));
+  assert.equal(rolled.deadline, 1000 + 15000 + showMs(rolled.fx.items), 'rolling: the dice show is added');
+  const seq = [rollFor('wapsi')];
+  const r = reduce(rolled, { type: 'move', uid: 'u0', token: 0, at: 5000 }, () => (seq.length ? seq.shift() : 0.5));
+  assert.ok(r.fx.items.some(f => f.k === 'wapsi'));
+  assert.ok(showMs(r.fx.items) >= 13000, 'Ghar Wapsi is a long show');
+  assert.equal(r.deadline, 5000 + 15000 + showMs(r.fx.items), 'the next player gets the whole 15 s after it');
+  // sent at the very millisecond that makes the new deadline equal the old one: the show still counts
+  const at = 1000 + showMs(rolled.fx.items);
+  const same = reduce(rolled, { type: 'move', uid: 'u0', token: 0, at }, () => 0.99);
+  assert.equal(same.deadline, at + 15000 + showMs(same.fx.items));
+  assert.ok(showMs(same.fx.items) > 0);
+  const off = reduce(setup(started(['Ajay', 'Nav']), { red: [10, 30, YARD, YARD] }), { type: 'roll', uid: 'u0', at: 1000 }, dice(2));
+  assert.equal(off.deadline, null, 'no timer, no deadline');
 });
 
 test('simulation: 600 random games always finish cleanly', () => {
