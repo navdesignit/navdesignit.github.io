@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createRoom, reduce, botAction, blastTargets, kaboomTokens, square, current, bestMove, moveVictims,
-  YARD, HOME, SAFE, setArms,
+  YARD, HOME, SAFE, setArms, BOX_EFFECTS, TIERS, BOX_COUNT, RING,
 } from '../js/engine.js';
 import { charForName, pickLine, CHARACTERS } from '../js/characters.js';
 
@@ -172,8 +172,15 @@ test('shield blocks kills and kabooms until the owner plays again', () => {
   assert.equal(s.shields['yellow:0'], undefined, 'shield wears off when yellow’s turn starts');
 });
 
-// Effect weights: rocket 3, banana 3, swap 2, shield 2, bonus 2, sleepy 2, recharge 1 (of 15).
-// After the dice, the next random number picks the effect, e.g. 0.01 → rocket.
+// After the dice, the next random number picks the effect by weight. rollFor(name) is a
+// random number that lands in the middle of that effect's slice.
+function rollFor(name) {
+  const all = Object.entries(BOX_EFFECTS);
+  const total = all.reduce((n, [, e]) => n + e.w, 0);
+  let at = 0;
+  for (const [id, e] of all) { if (id === name) return (at + e.w / 2) / total; at += e.w; }
+  throw new Error(name);
+}
 function openBoxWith(effectRoll) {
   let s = setup(started(['Ajay', 'Nav']), { red: [10, YARD, YARD, YARD] });
   s.boxes = [square('red', 12)];
@@ -182,21 +189,26 @@ function openBoxWith(effectRoll) {
 }
 
 test('mystery boxes', () => {
-  assert.equal(started(['Ajay', 'Nav'], { boxes: true }).boxes.length, 3);
-  let s = openBoxWith(0.01);
+  const fresh = started(['Ajay', 'Nav'], { boxes: true });
+  assert.equal(fresh.boxes.length, BOX_COUNT);
+  assert.equal(BOX_COUNT, 6);
+  assert.equal(new Set(fresh.boxes).size, BOX_COUNT, 'no two gifts on one square');
+  const gap = (a, b) => Math.min(Math.abs(a - b), RING - Math.abs(a - b));
+  assert.ok(fresh.boxes.every((a, i) => fresh.boxes.every((b, j) => i === j || gap(a, b) >= 3)), 'gifts spread round the board');
+  let s = openBoxWith(rollFor('rocket'));
   assert.equal(s.tokens.red[0], 17, 'rocket: 12 + 5');
   assert.equal(s.boxes.length, 1, 'box respawned somewhere else');
   assert.notEqual(s.boxes[0], square('red', 12));
-  assert.equal(openBoxWith(4 / 22 + 0.01).tokens.red[0], 9, 'banana: 12 - 3');
-  s = openBoxWith(9 / 22);
+  assert.equal(openBoxWith(rollFor('banana')).tokens.red[0], 9, 'banana: 12 - 3');
+  s = openBoxWith(rollFor('shield'));
   assert.equal(s.shields['red:0'], 1, 'shield');
-  s = openBoxWith(11 / 22);
+  s = openBoxWith(rollFor('bonus'));
   assert.equal(current(s).uid, 'u0', 'bonus roll');
-  assert.equal(openBoxWith(14.5 / 22).players[0].kabooms, 2, 'recharge');
+  assert.equal(openBoxWith(rollFor('recharge')).players[0].kabooms, 2, 'recharge');
 });
 
 test('sleepy box skips the next turn', () => {
-  let s = openBoxWith(12.5 / 22);
+  let s = openBoxWith(rollFor('sleepy'));
   assert.equal(s.players[0].skip, 1);
   assert.equal(current(s).uid, 'u1');
   s = reduce(s, { type: 'roll', uid: 'u1' }, dice(2));
@@ -311,24 +323,75 @@ test('new gifts: sniper, jailbreak, freeze, lucky', () => {
   const s = setup(started(['Ajay', 'Nav']), { red: [10, YARD, YARD, YARD], yellow: [20, YARD, YARD, YARD] });
   s.boxes = [square('red', 12)];
   const open = roll => { const seq = [1 / 6 + 0.01, roll]; return reduce(s, { type: 'roll', uid: 'u0' }, () => (seq.length ? seq.shift() : 0.5)); };
-  let r = open(15.5 / 22);
+  let r = open(rollFor('sniper'));
   assert.equal(r.tokens.yellow[0], YARD, 'sniper sent the enemy home');
   assert.equal(r.players[0].kills, 1);
   assert.ok(r.fx.items.some(f => f.k === 'kill' && f.by === 'red'));
   assert.equal(current(r).uid, 'u0', 'a kill gives an extra roll');
-  r = open(17 / 22);
+  r = open(rollFor('jailbreak'));
   assert.deepEqual(r.tokens.red, [12, 0, YARD, YARD], 'jailbreak: one token walks out');
-  r = open(19 / 22);
+  r = open(rollFor('freeze'));
   assert.ok(r.fx.items.some(f => f.k === 'freeze' && f.uid === 'u1'), 'freeze hits the enemy');
   assert.ok(r.fx.items.some(f => f.k === 'sleep'), '…who then sits out their turn');
   assert.equal(current(r).uid, 'u0');
-  r = open(21 / 22);
+  r = open(rollFor('lucky'));
   assert.equal(r.players[0].lucky, true);
   r = reduce(r, { type: 'roll', uid: 'u1' }, dice(2));
   r = reduce(r, { type: 'roll', uid: 'u0' }, dice(3));
   assert.equal(r.dice, 6, 'lucky: the next roll is a 6');
   assert.equal(r.players[0].lucky, false);
   assert.ok(r.fx.items.some(f => f.k === 'pity' && f.lucky));
+});
+
+test('more gifts: snake, magnet, chori, badshah, prank', () => {
+  for (const [id, e] of Object.entries(BOX_EFFECTS)) assert.ok(TIERS.includes(e.tier) && e.icon && e.name && e.text, id);
+  const s = setup(started(['Ajay', 'Nav']), { red: [10, 30, YARD, YARD], yellow: [20, 5, YARD, YARD] });
+  s.boxes = [square('red', 12)];
+  // Two red tokens out, so the roll asks which one to move: token 0 walks onto the box.
+  const open = (roll, st = s) => {
+    const seq = [roll];
+    const rolled = reduce(st, { type: 'roll', uid: 'u0' }, dice(2));
+    return reduce(rolled, { type: 'move', uid: 'u0', token: 0 }, () => (seq.length ? seq.shift() : 0.5));
+  };
+  let r = open(rollFor('snake'));
+  assert.equal(r.tokens.red[0], 6, 'snake: 12 - 6');
+  assert.ok(r.fx.items.some(f => f.k === 'move' && f.ride === 'snake'));
+  r = open(rollFor('magnet'));
+  assert.deepEqual(r.tokens.yellow, [16, 5, YARD, YARD], 'magnet: the enemy furthest along goes back 4');
+  assert.ok(r.fx.items.some(f => f.k === 'magnet' && f.c2 === 'yellow' && f.t2 === 0));
+  r = open(rollFor('chori'));
+  assert.equal(r.players[0].kabooms, 2, 'chori: one more Kaboom');
+  assert.equal(r.players[1].kabooms, 0, '…taken from the enemy');
+  const broke = JSON.parse(JSON.stringify(s)); broke.players[1].kabooms = 0;
+  assert.ok(open(rollFor('chori'), broke).fx.items.some(f => f.k === 'fizzle'), 'nothing to steal');
+  r = open(rollFor('badshah'));
+  assert.equal(r.shields['red:0'], 1);
+  assert.equal(r.shields['red:1'], 1, 'badshah shields every token on the track');
+  assert.equal(r.shields['red:2'], undefined, 'not the ones in the yard');
+  assert.equal(current(r).uid, 'u0', 'and gives a free roll');
+  r = open(rollFor('prank'));
+  assert.equal(r.tokens.red[0], 12);
+  assert.ok(r.fx.items.some(f => f.k === 'prank'));
+  assert.equal(current(r).uid, 'u1', 'prank: nothing happens');
+});
+
+test('mass gifts: sab bahar, ghar wapsi, hellfire', () => {
+  const s = setup(started(['Ajay', 'Nav', 'Chechu']), { red: [10, YARD, YARD, HOME], yellow: [20, 2, YARD, YARD], green: [5, YARD, YARD, YARD] });
+  s.boxes = [square('red', 12)];
+  const open = roll => { const seq = [1 / 6 + 0.01, roll]; return reduce(s, { type: 'roll', uid: 'u0' }, () => (seq.length ? seq.shift() : 0.5)); };
+  let r = open(rollFor('army'));
+  assert.deepEqual(r.tokens.red, [12, 0, 0, HOME], 'sab bahar: both yard tokens come out');
+  assert.equal(r.fx.items.filter(f => f.k === 'move' && f.ride === 'jail').length, 2);
+  r = open(rollFor('wapsi'));
+  assert.deepEqual(r.tokens.red, [YARD, YARD, YARD, HOME], 'ghar wapsi: the opener goes back too, home stays home');
+  assert.deepEqual(r.tokens.yellow, [YARD, YARD, YARD, YARD]);
+  assert.deepEqual(r.tokens.green, [YARD, YARD, YARD, YARD]);
+  r = open(rollFor('hellfire'));
+  const f = r.fx.items.find(x => x.k === 'hellfire');
+  assert.equal(f.hits.length, 2, 'two tokens burnt');
+  for (const h of f.hits) assert.equal(r.tokens[h.c][h.t], YARD);
+  const onTrack = c => r.tokens[c].filter(x => x >= 0 && x < HOME).length;
+  assert.equal(onTrack('red') + onTrack('yellow') + onTrack('green'), 2, '4 on the track before, 2 after');
 });
 
 test('pity six: five dead rolls stuck in the yard, then a guaranteed 6', () => {

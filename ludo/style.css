@@ -715,3 +715,42 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 0.85em; backgroun
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* ---------------------------------------------------------------- the real 3D board (js/board3d.js) */
+#game.webgl { position: relative; isolation: isolate; }
+#game .scene3d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: -1; touch-action: manipulation; transition: filter 0.9s; }
+#game.webgl .g-3d { display: none; }
+#game.wapsi:not(.webgl) .g-3d { filter: grayscale(0.85) brightness(0.8); transition: filter 1s; }
+
+/* gift cards: a rarity tag over the prize */
+.banner .tier-tag { font: 900 0.72rem/1 'Nunito', sans-serif; letter-spacing: 0.16em; text-transform: uppercase; padding: 5px 12px; border-radius: 99px; color: #1b0f33; background: var(--tier, #fff); box-shadow: 0 0 18px var(--tier, #fff); }
+.banner.tier-common { --tier: #4FC3F7; }
+.banner.tier-rare { --tier: #B67CFF; }
+.banner.tier-epic { --tier: #FFC93C; }
+.banner.tier-legendary { --tier: #ff4fa3; }
+.banner.tier-legendary .tier-tag { background: linear-gradient(90deg, #ff4fa3, #FFC93C, #4FC3F7, #B67CFF, #ff4fa3); background-size: 300% 100%; animation: shimmer 1.4s linear infinite; }
+.banner.tier-cursed { --tier: #7CFF6B; }
+.banner.tier-cursed b { color: #c9ffc0; }
+.banner .who { font-size: 0.8rem; opacity: 0.85; }
+/* in 3D the prize is already rising out of the box on the board, so the card sits low and small */
+.banner.gift3d { justify-content: flex-end; padding-bottom: calc(var(--safe-b) + 34px); background: none; }
+.banner.gift3d .big-emoji { display: none; }
+.banner.wapsi-card b { color: #cfd8e6; letter-spacing: 0.06em; }
+.banner.wapsi-card { background: radial-gradient(circle, rgba(20, 24, 34, 0.55), transparent 70%); animation: fadein 1.2s ease-out; }
+/* on the 3D board the show is the point: its banner sits at the bottom, out of the way */
+.banner.low { justify-content: flex-end; padding-bottom: calc(var(--safe-b) + 30px); background: linear-gradient(to top, rgba(27, 15, 51, 0.7), transparent 32%); }
+.banner.low .big-emoji { font-size: 2.6rem; }
+.banner.wapsi-card.low { background: linear-gradient(to top, rgba(20, 24, 34, 0.7), transparent 32%); }
+@keyframes shimmer { to { background-position: 300% 0; } }
+
+/* the sniper scope: black all round a circle centred on the board, with a crosshair */
+.scope3d { position: absolute; inset: 0; z-index: 6; pointer-events: none; --r: min(42vw, 30vh, 200px); background: radial-gradient(circle at var(--sx) var(--sy), transparent calc(var(--r) - 1px), #000 var(--r)); animation: scopein 0.22s ease-out; }
+.scope3d .sc-ring { position: absolute; left: var(--sx); top: var(--sy); width: calc(var(--r) * 2); height: calc(var(--r) * 2); transform: translate(-50%, -50%); border-radius: 50%; box-shadow: inset 0 0 0 5px #0c0c0c, inset 0 0 50px 18px rgba(0, 0, 0, 0.7); }
+.scope3d .sc-h, .scope3d .sc-v { position: absolute; background: #050505; }
+.scope3d .sc-h { left: calc(var(--sx) - var(--r)); top: calc(var(--sy) - 1px); width: calc(var(--r) * 2); height: 2px; -webkit-mask: linear-gradient(90deg, #000 0 42%, transparent 42% 58%, #000 58%); mask: linear-gradient(90deg, #000 0 42%, transparent 42% 58%, #000 58%); }
+.scope3d .sc-v { top: calc(var(--sy) - var(--r)); left: calc(var(--sx) - 1px); height: calc(var(--r) * 2); width: 2px; -webkit-mask: linear-gradient(#000 0 42%, transparent 42% 58%, #000 58%); mask: linear-gradient(#000 0 42%, transparent 42% 58%, #000 58%); }
+.scope3d .sc-dot { position: absolute; left: var(--sx); top: var(--sy); width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: #ff2a2a; box-shadow: 0 0 8px #ff2a2a; }
+.scope3d .sc-txt { position: absolute; left: 0; right: 0; top: calc(var(--sy) + var(--r) + 14px); text-align: center; color: #fff; font: 800 1rem 'Nunito', sans-serif; text-shadow: 0 2px 0 #000; }
+.scope3d.bang { animation: bang 0.14s ease-out; }
+@keyframes scopein { from { opacity: 0; transform: scale(1.6); } }
+@keyframes bang { 0% { background: radial-gradient(circle at var(--sx) var(--sy), #fff calc(var(--r) - 1px), #000 var(--r)); } }

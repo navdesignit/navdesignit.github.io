@@ -45,7 +45,23 @@ const S = {
 };
 if (!S.me) { S.me = 'u' + Math.random().toString(36).slice(2, 10); store.set('al_uid', S.me); }
 
-const board = new Board($('#board'), { onTap: onTokenTap });
+// The board is real 3D (three.js) when the phone can do WebGL; otherwise, or with ?flat=1,
+// or if three.js can't load, the flat SVG board. Both have the same interface.
+function webglOK() {
+  try { const c = document.createElement('canvas'); return !!(window.WebGLRenderingContext && (c.getContext('webgl2') || c.getContext('webgl'))); } catch (e) { return false; }
+}
+async function makeBoard() {
+  if (params.get('flat') !== '1' && webglOK()) {
+    try {
+      const slow = new Promise((_, no) => setTimeout(() => no(new Error('three.js took too long')), 10000));
+      const mod = await Promise.race([import('./board3d.js'), slow]);
+      return new mod.Board3D($('#game'), { onTap: onTokenTap });
+    } catch (e) { console.warn('3D board unavailable, using the flat one:', e); }
+  }
+  return new Board($('#board'), { onTap: onTokenTap });
+}
+const board = await makeBoard();
+const is3D = !!board.giftShow;
 board.speed = SPEED;
 setFinisherEnv({ sfx, fx, buzz, speed: SPEED });
 
@@ -419,6 +435,7 @@ async function present(st, fast) {
 async function playFx(st, prev, intro) {
   if (intro) { board.layout(st); renderChips(st); }
   const items = st.fx.items;
+  let lastBox = null;
   for (let i = 0; i < items.length; i++) {
     const f = items[i];
     switch (f.k) {
@@ -434,13 +451,20 @@ async function playFx(st, prev, intro) {
         const kill = items[i + 1] && items[i + 1].k === 'kill' && items[i + 1].by === f.c && !f.fast;
         if (kill) endTension(null); // the heartbeat would fight the camera zoom
         const ch = (playerByColor(st, f.c) || {}).char;
-        await board.walk(f.c, f.t, f.from, f.to, { fast: f.fast, onStep: () => sfx('step', ch),
+        if (f.ride) rideSound(f.ride);
+        await board.walk(f.c, f.t, f.from, f.to, { fast: f.fast, ride: f.ride, onStep: () => sfx('step', ch),
           onLand: () => { if (f.to - f.from >= 3 || Math.random() < 0.3) sfx('land', ch); }, // a sting on big moves, sometimes on small ones
           strike: kill && { onCut: i => { sfx('dhan', i); buzz(50); }, onZoom: () => sfx('slowmo'), onImpact: impactFrames,
             weapon: (CHARACTERS[(playerByColor(st, f.c) || {}).char] || {}).weapon } });
         break;
       }
       case 'kill': {
+        if (lastBox && lastBox.e === 'sniper' && lastBox.c === f.by) { // the sniper's kill has its own show
+          await sniperFx(lastBox, f, st);
+          lastBox = null;
+          await unlockFx(playerByColor(st, f.by), 1);
+          break;
+        }
         const victims = [f]; // a stack of enemies dies in one show
         while (items[i + 1] && items[i + 1].k === 'kill') victims.push(items[++i]);
         await killShow(victims, st);
@@ -450,13 +474,34 @@ async function playFx(st, prev, intro) {
       case 'shielded':
         toast('🛡️ Shield blocked the attack!');
         break;
-      case 'box': {
-        const e = BOX_EFFECTS[f.e];
-        sfx('box');
-        board.pop(f.sq, '🎁');
-        await banner(`<span class="big-emoji">${e.icon}</span><b>${e.text}</b><small>${nameOf(f.uid, st)} opened a mystery box</small>`, `box gift-${f.e}`, 1500);
+      case 'box':
+        lastBox = f;
+        await giftFx(f, st);
         break;
-      }
+      case 'magnet':
+        toast(`🧲 Chumbak! ${nameOf(f.uid, st)} pulled ${nameOf(f.victim, st)} back 4`);
+        break;
+      case 'steal':
+        sfx('steal');
+        toast(`🥷 ${nameOf(f.uid, st)} stole a 💣 from ${nameOf(f.from, st)}!`);
+        if (is3D) await board.stealShow((player(st, f.from) || {}).color, (player(st, f.uid) || {}).color);
+        break;
+      case 'crown':
+        sfx('crown');
+        toast(`👑 Badshah! Every ${nameOf(f.uid, st)} token on the board is shielded`);
+        if (is3D) await board.crownShow(f.c);
+        break;
+      case 'prank':
+        sfx('honk'); fx('huh');
+        toast(`🤡 Prank box! Nothing inside for ${nameOf(f.uid, st)}`);
+        if (is3D && lastBox) await board.prankShow(lastBox.c, lastBox.t);
+        break;
+      case 'hellfire':
+        await hellfireFx(f, st);
+        break;
+      case 'wapsi':
+        await wapsiFx(f, st);
+        break;
       case 'swap':
         sfx('pop');
         await Promise.all([board.walkFly(f.c, f.t, f.to), board.walkFly(f.c2, f.t2, f.to2)]);
@@ -506,12 +551,107 @@ async function playFx(st, prev, intro) {
         toast(f.lucky ? '🍀 Lucky box: that roll was a free 6!' : `🙏 ${nameOf(f.uid, st)}: paanch baar nahi aaya… pity 6!`);
         break;
       case 'freeze':
+        sfx('ice');
         toast(`🧊 ${nameOf(f.uid, st)} is frozen — next turn skipped`);
+        if (is3D && f.c) await board.freezeShow(f.c);
         break;
       default:
         break;
     }
   }
+}
+
+// ---------------------------------------------------------------- gifts
+
+const TIER_NAME = { common: 'Common', rare: 'Rare', epic: 'Epic', legendary: 'Legendary', cursed: 'Cursed' };
+const RIDE_SOUND = { rocket: 'rocket', banana: 'slip', snake: 'hiss', magnet: 'magnet', jail: 'unlock' };
+function rideSound(ride) { if (RIDE_SOUND[ride]) sfx(RIDE_SOUND[ride]); }
+
+function giftCard(f, st, e, tier) {
+  // the texts start with the gift's name ("Sniper! A random enemy…"), which is already the title
+  const first = (e.name || '').split(' ')[0].toLowerCase();
+  const text = first && e.text.toLowerCase().startsWith(first) ? e.text.replace(/^[^!…]*[!…]\s*/, '') : e.text;
+  return `<span class="tier-tag">${TIER_NAME[tier] || ''}</span><span class="big-emoji">${e.icon}</span><b>${esc(e.name || '')}!</b>${text ? `<small>${text}</small>` : ''}<small class="who">${nameOf(f.uid, st)} opened a gift</small>`;
+}
+
+// Opening a gift. In 3D the box floats up, rattles and bursts; cursed ones are traps, and every
+// third one pretends to be gold first (the same one on every phone: it goes by the move number).
+async function giftFx(f, st) {
+  const e = BOX_EFFECTS[f.e] || { icon: '🎁', text: 'A mystery gift', tier: 'common' };
+  const tier = e.tier || 'common';
+  sfx('box');
+  if (!is3D) {
+    board.pop(f.sq, '🎁');
+    await banner(giftCard(f, st, e, tier), `box gift-${f.e} tier-${tier}`, 1500);
+    return;
+  }
+  const fake = tier === 'cursed' && st.seq % 3 === 0;
+  await board.giftShow({
+    sq: f.sq, c: f.c, t: f.t, icon: e.icon, tier, fake,
+    onShake: i => { sfx('rattle', i); buzz(25); },
+    onBurst: shown => { sfx('reveal', shown); buzz([40, 30, 60]); },
+    onTwist: () => { sfx('psych'); fx('ohman'); banner('<span class="big-emoji">😈</span><b>PSYCH!</b><small>it was a trap all along</small>', 'box tier-cursed', 900); },
+    onPrize: () => { banner(giftCard(f, st, e, tier), `box gift-${f.e} tier-${tier} gift3d`, 1700); if (tier === 'cursed') sfx('sad'); },
+  });
+}
+
+// 🎯 Sniper: the 3D board does the scope and the bullet; the flat board just stamps it.
+async function sniperFx(box, f, st) {
+  const killer = playerByColor(st, f.by), victim = playerByColor(st, f.c);
+  chipFx(f.by, 'laugh', 4000);
+  chipFx(f.c, 'gasp', 4000);
+  if (is3D) {
+    endTension(null);
+    await board.sniperShow(box.c, box.t, f.c, f.t, {
+      onCock: () => sfx('cock'),
+      onScope: () => sfx('scope'),
+      onBreath: () => { sfx('heartbeat'); buzz(30); },
+      onShot: () => { sfx('shot'); buzz([80, 40, 160]); setTimeout(() => sfx('whiz'), 120 / SPEED); },
+      onHit: () => { sfx('headshot'); fx('boom'); banner(`<span class="big-emoji">🎯</span><b>HEADSHOT!</b><small>${esc(killer ? killer.name : '?')} sniped ${esc(victim ? victim.name : '?')} from across the board</small>`, 'box tier-legendary low', 1600); },
+    });
+  } else {
+    sfx('shot');
+    board.pop(f.sq, '🎯');
+    await banner(`<span class="big-emoji">🎯</span><b>HEADSHOT!</b><small>${esc(killer ? killer.name : '?')} sniped ${esc(victim ? victim.name : '?')}</small>`, 'box tier-legendary', 1500);
+  }
+  chipFx(f.c, 'cry', 2500);
+  fx('react');
+  sfx('whistle');
+  await board.flyHome(f.c, f.t);
+  const el = board.els.get(`${f.c}:${f.t}`);
+  if (el) el.classList.remove('hit');
+}
+
+// 🔥 Hellfire: meteors rain down, two tokens burn and fly home (maybe yours).
+async function hellfireFx(f, st) {
+  sfx('fire'); fx('whoa');
+  banner(`<span class="big-emoji">🔥</span><b>HELLFIRE!</b><small>fire falls from the sky… ${f.hits.length} token${f.hits.length === 1 ? '' : 's'} won't make it</small>`, `box tier-legendary${is3D ? ' low' : ''}`, 1600);
+  f.hits.forEach(h => chipFx(h.c, 'gasp', 3000));
+  if (is3D) {
+    await board.hellfireShow(f, { onMeteor: () => sfx('meteor'), onHit: () => { sfx('kaboom'); buzz([100, 50, 150]); } });
+  } else {
+    for (const sq of [...f.misses, ...f.hits.map(h => h.sq)]) { board.boom(sq, false); sfx('boom'); await sleep(180); }
+    await Promise.all(f.hits.map(h => board.flyHome(h.c, h.t)));
+  }
+  f.hits.forEach(h => chipFx(h.c, 'cry', 2500));
+}
+
+// 🏠 Ghar Wapsi, the worst gift: every token on the track walks back to its yard, in slow motion,
+// in the rain, to a violin.
+async function wapsiFx(f, st) {
+  endTension(null);
+  sfx('violin'); sfx('rain');
+  const game = $('#game');
+  game.classList.add('wapsi');
+  banner(`<span class="big-emoji">🏠</span><b>GHAR WAPSI</b><small>sab ghar wapas… 😢 ${nameOf(f.uid, st)} sent everyone home</small>`, `box tier-cursed wapsi-card${is3D ? ' low' : ''}`, 4200);
+  for (const p of st.players) if (p.color) chipFx(p.color, 'cry', 9000);
+  if (is3D) await board.wapsiShow(f, { hero: (player(st, f.uid) || {}).color });
+  else {
+    await sleep(600);
+    for (const h of f.hits) { board.flyHome(h.c, h.t, 1100); await sleep(160); }
+    await sleep(1200);
+  }
+  game.classList.remove('wapsi');
 }
 
 const KABOOM_SAYS = ['Sab saath chalenge! 💣', 'Alvida doston 🫡', 'Mujhe maaf karna… 🙏💣', 'Yeh dosti hum nahi todenge 💥', 'Picture abhi baaki hai 🎬'];
@@ -1216,4 +1356,4 @@ const startCode = (params.get('room') || '').toUpperCase();
 if (validCode(startCode)) openRoom(startCode);
 
 // for tests / debugging in the console
-window.alquida = { S, board, squareCenter, isTurn, killShow, dude, throneFx, unlockFx, showCollection };
+window.alquida = { S, board, squareCenter, isTurn, killShow, dude, throneFx, unlockFx, showCollection, playFx, present };

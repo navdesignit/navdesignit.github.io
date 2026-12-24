@@ -27,24 +27,35 @@ setArms(4);
 export const armsOf = s => (s && s.tokens && s.tokens.pink ? 5 : 4);
 export const BLAST = 2;
 export const MAX_KABOOMS = 3;
-export const BOX_COUNT = 3;
+export const BOX_COUNT = 6;
 export const MAX_PLAYERS = 5;
 export const NAME_MAX = 14;
 export const TIMERS = [0, 15, 30, 60];
 
+// Mystery gifts. w is how often each comes up; tier is how the gift opens on screen
+// (cursed ones are traps, and sometimes pretend to be gold first).
 export const BOX_EFFECTS = {
-  rocket: { w: 3, icon: '🚀', text: 'Rocket! +5 squares' },
-  banana: { w: 3, icon: '🍌', text: 'Banana peel! Slipped back 3' },
-  swap: { w: 2, icon: '🌀', text: 'Teleport! Swapped places' },
-  shield: { w: 2, icon: '🛡️', text: 'Shield! Untouchable for a round' },
-  bonus: { w: 2, icon: '🎲', text: 'Free roll!' },
-  sleepy: { w: 2, icon: '💤', text: 'Sleeping pill… skips next turn' },
-  recharge: { w: 1, icon: '💣', text: 'Extra KABOOM charge!' },
-  sniper: { w: 1, icon: '🎯', text: 'Sniper! A random enemy goes home' },
-  jailbreak: { w: 2, icon: '🔓', text: 'Jailbreak! A token walks out free' },
-  freeze: { w: 2, icon: '🧊', text: 'Freeze! A random enemy skips a turn' },
-  lucky: { w: 2, icon: '🍀', text: 'Lucky! Your next roll is a 6' },
+  rocket: { w: 3, tier: 'common', icon: '🚀', name: 'Rocket', text: 'Rocket! +5 squares' },
+  bonus: { w: 2, tier: 'common', icon: '🎲', name: 'Free roll', text: 'Free roll!' },
+  jailbreak: { w: 2, tier: 'common', icon: '🔓', name: 'Jailbreak', text: 'Jailbreak! A token walks out free' },
+  prank: { w: 2, tier: 'common', icon: '🤡', name: 'Prank box', text: 'Prank! The box was empty 😂' },
+  swap: { w: 3, tier: 'rare', icon: '🌀', name: 'Teleport', text: 'Teleport! Swapped places' },
+  shield: { w: 2, tier: 'rare', icon: '🛡️', name: 'Shield', text: 'Shield! Untouchable for a round' },
+  freeze: { w: 2, tier: 'rare', icon: '🧊', name: 'Freeze', text: 'Freeze! A random enemy skips a turn' },
+  magnet: { w: 2, tier: 'rare', icon: '🧲', name: 'Chumbak', text: 'Magnet! The leader gets pulled back 4' },
+  chori: { w: 1, tier: 'rare', icon: '🥷', name: 'Chori', text: "Chori! Stole an enemy's Kaboom" },
+  lucky: { w: 2, tier: 'epic', icon: '🍀', name: 'Lucky', text: 'Lucky! Your next roll is a 6' },
+  recharge: { w: 2, tier: 'epic', icon: '💣', name: 'Extra Kaboom', text: 'Extra KABOOM charge!' },
+  army: { w: 2, tier: 'epic', icon: '🏃', name: 'Sab Bahar', text: 'Sab bahar! Every token in your yard comes out' },
+  sniper: { w: 2, tier: 'legendary', icon: '🎯', name: 'Sniper', text: 'Sniper! A random enemy goes home' },
+  hellfire: { w: 2, tier: 'legendary', icon: '🔥', name: 'Hellfire', text: 'Hellfire! Fire rains down and burns 2 tokens… anyone’s' },
+  badshah: { w: 1, tier: 'legendary', icon: '👑', name: 'Badshah', text: 'Badshah! All your tokens shielded + a free roll' },
+  banana: { w: 3, tier: 'cursed', icon: '🍌', name: 'Banana peel', text: 'Banana peel! Slipped back 3' },
+  sleepy: { w: 2, tier: 'cursed', icon: '💤', name: 'Sleeping pill', text: 'Sleeping pill… skips next turn' },
+  snake: { w: 2, tier: 'cursed', icon: '🐍', name: 'Saanp', text: 'Saanp! Swallowed and spat back 6' },
+  wapsi: { w: 1, tier: 'cursed', icon: '🏠', name: 'Ghar Wapsi', text: 'Ghar wapsi! Every token on the track goes back to its yard' },
 };
+export const TIERS = ['common', 'rare', 'epic', 'legendary', 'cursed'];
 
 export const square = (color, p) => (START[color] + p) % RING;
 export const onTrack = p => p >= 0 && p <= LAST_TRACK;
@@ -195,11 +206,16 @@ function setDeadline(s, at) {
   s.deadline = s.settings.timer && at ? at + s.settings.timer * 1000 : null;
 }
 
+// A new gift on a random free square, kept away from the other gifts so they spread round the board.
 function spawnBox(s, rng) {
   const busy = new Set(tokensOnTrack(s).map(h => h.sq).concat(s.boxes));
   const free = [];
   for (let sq = 0; sq < RING; sq++) if (!isSafe(sq) && !busy.has(sq)) free.push(sq);
-  if (free.length) s.boxes.push(pick(free, rng));
+  if (!free.length) return;
+  for (const gap of [5, 3, 1]) {
+    const spread = free.filter(sq => s.boxes.every(b => ring(b, sq) >= gap));
+    if (spread.length) { s.boxes.push(pick(spread, rng)); return; }
+  }
 }
 
 function pickEffect(rng) {
@@ -305,15 +321,78 @@ function openBox(s, p, t, e, fx, rng) {
       const to = from + 5;
       if (to > HOME) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
       s.tokens[c][t] = to;
-      fx.push({ k: 'move', c, t, from, to, fast: true });
+      fx.push({ k: 'move', c, t, from, to, fast: true, ride: 'rocket' });
       return land(s, p, t, fx, rng, false);
     }
     case 'banana': {
       const to = Math.max(0, from - 3);
       if (to === from) return {};
       s.tokens[c][t] = to;
-      fx.push({ k: 'move', c, t, from, to });
+      fx.push({ k: 'move', c, t, from, to, ride: 'banana' });
       return land(s, p, t, fx, rng, false);
+    }
+    case 'snake': {
+      const to = Math.max(0, from - 6);
+      if (to === from) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
+      s.tokens[c][t] = to;
+      fx.push({ k: 'move', c, t, from, to, ride: 'snake' });
+      return land(s, p, t, fx, rng, false);
+    }
+    case 'magnet': { // the enemy token furthest along the ring gets dragged back 4 (it can't hurt anyone on the way)
+      const targets = tokensOnTrack(s).filter(h => h.c !== c && h.p >= 1 && h.p <= LAST_TRACK && !shielded(s, h.c, h.t) && !besties(s, c, h.c));
+      if (!targets.length) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
+      const top = Math.max(...targets.map(h => h.p));
+      const h = pick(targets.filter(x => x.p === top), rng);
+      const to = Math.max(0, h.p - 4);
+      s.tokens[h.c][h.t] = to;
+      fx.push({ k: 'magnet', c, t, c2: h.c, t2: h.t, uid: p.uid, victim: playerByColor(s, h.c).uid });
+      fx.push({ k: 'move', c: h.c, t: h.t, from: h.p, to, ride: 'magnet' });
+      return {};
+    }
+    case 'chori': {
+      const foes = s.players.filter(q => q !== p && q.color && q.kabooms > 0);
+      if (!foes.length) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
+      const q = pick(foes, rng);
+      q.kabooms -= 1;
+      p.kabooms = Math.min(MAX_KABOOMS, p.kabooms + 1);
+      fx.push({ k: 'steal', uid: p.uid, from: q.uid });
+      log(s, `🥷 ${p.name} stole a Kaboom from ${q.name}`);
+      return {};
+    }
+    case 'badshah': {
+      s.tokens[c].forEach((x, i) => { if (onTrack(x)) s.shields[key(c, i)] = 1; });
+      fx.push({ k: 'crown', uid: p.uid, c });
+      return { extra: true };
+    }
+    case 'prank': fx.push({ k: 'prank', uid: p.uid }); return {};
+    case 'army': { // start squares are safe, so nobody gets hurt
+      const out = [];
+      s.tokens[c].forEach((x, i) => { if (x === YARD) { s.tokens[c][i] = 0; out.push(i); } });
+      if (!out.length) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
+      out.forEach(i => fx.push({ k: 'move', c, t: i, from: YARD, to: 0, ride: 'jail' }));
+      return {};
+    }
+    case 'wapsi': { // everyone, the opener too; shields and the home lanes keep their tokens
+      const hits = tokensOnTrack(s).filter(h => !shielded(s, h.c, h.t));
+      if (!hits.length) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
+      for (const h of hits) s.tokens[h.c][h.t] = YARD;
+      fx.push({ k: 'wapsi', uid: p.uid, hits: hits.map(h => ({ c: h.c, t: h.t, from: h.p, sq: h.sq })) });
+      log(s, `🏠 ${p.name} sent everyone back to their yards`);
+      return {};
+    }
+    case 'hellfire': { // two fireballs hit random tokens (yours too); safe squares don't help, shields do
+      const pool = tokensOnTrack(s).filter(h => !shielded(s, h.c, h.t));
+      const hits = [];
+      for (let i = 0; i < 2 && pool.length; i++) hits.push(pool.splice(Math.floor(rng() * pool.length) % pool.length, 1)[0]);
+      const misses = [0, 1, 2, 3].map(() => Math.floor(rng() * RING) % RING);
+      for (const h of hits) {
+        s.tokens[h.c][h.t] = YARD;
+        playerByColor(s, h.c).deaths += 1;
+        if (h.c !== c) p.kills += 1;
+      }
+      fx.push({ k: 'hellfire', uid: p.uid, c, hits: hits.map(h => ({ c: h.c, t: h.t, from: h.p, sq: h.sq })), misses });
+      log(s, `🔥 Hellfire! ${hits.length ? hits.map(h => playerByColor(s, h.c).name).join(' & ') + ' got burnt' : 'Nobody got hit'}`);
+      return {};
     }
     case 'swap': {
       const mySq = square(c, from);
@@ -348,7 +427,7 @@ function openBox(s, p, t, e, fx, rng) {
       const i = s.tokens[c].indexOf(YARD);
       if (i < 0) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
       s.tokens[c][i] = 0; // start squares are safe, so nobody gets hurt
-      fx.push({ k: 'move', c, t: i, from: YARD, to: 0 });
+      fx.push({ k: 'move', c, t: i, from: YARD, to: 0, ride: 'jail' });
       return {};
     }
     case 'freeze': {
@@ -356,7 +435,7 @@ function openBox(s, p, t, e, fx, rng) {
       if (!foes.length) { fx.push({ k: 'fizzle', uid: p.uid }); return {}; }
       const q = pick(foes, rng);
       q.skip += 1;
-      fx.push({ k: 'freeze', uid: q.uid, by: p.uid });
+      fx.push({ k: 'freeze', uid: q.uid, by: p.uid, c: q.color });
       return {};
     }
     case 'lucky': p.lucky = true; return {};

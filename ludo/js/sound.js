@@ -111,6 +111,27 @@ function memeClip(i = Math.floor(Math.random() * MEMES.length)) {
   memeSrc.start(0, from, to - from);
 }
 
+// A bowed note: sawtooth through a soft filter, slow attack, vibrato. For the Ghar Wapsi lament.
+function bow(freq, dur, { at = 0, vol = 0.07 } = {}) {
+  const t = ctx.currentTime + at;
+  const o = ctx.createOscillator(), g = ctx.createGain(), f = ctx.createBiquadFilter();
+  const lfo = ctx.createOscillator(), depth = ctx.createGain();
+  o.type = 'sawtooth';
+  o.frequency.setValueAtTime(freq, t);
+  lfo.frequency.value = 5.2;
+  depth.gain.setValueAtTime(0, t);
+  depth.gain.linearRampToValueAtTime(freq * 0.012, t + dur * 0.4);
+  lfo.connect(depth).connect(o.frequency);
+  f.type = 'lowpass'; f.frequency.value = 2200; f.Q.value = 0.7;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(vol, t + Math.min(0.35, dur * 0.4));
+  g.gain.setValueAtTime(vol, t + dur * 0.75);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(f).connect(g).connect(ctx.destination);
+  o.start(t); lfo.start(t);
+  o.stop(t + dur + 0.05); lfo.stop(t + dur + 0.05);
+}
+
 let stepN = 0;
 
 const SOUNDS = {
@@ -184,6 +205,38 @@ const SOUNDS = {
   stamp() { noise(0.14, { vol: 0.85, cutoff: 500 }); tone(95, 0.28, { vol: 0.45, to: 48 }); },
   cooker() { tone(1500, 0.6, { vol: 0.08, to: 2600 }); noise(0.65, { vol: 0.3, cutoff: 7500 }); },
   alarm() { for (let i = 0; i < 5; i++) tone(i % 2 ? 660 : 880, 0.18, { type: 'square', vol: 0.08, at: i * 0.19 }); },
+  // Gifts
+  rattle(i = 0) { for (let k = 0; k < 4; k++) noise(0.035, { vol: 0.35, cutoff: 2500 + i * 900, at: k * 0.045 }); tone(300 + i * 120, 0.08, { type: 'triangle', vol: 0.08 }); },
+  reveal(tier = 'common') {
+    const chords = { common: [523, 659, 784], rare: [587, 740, 880, 1175], epic: [659, 831, 988, 1319], legendary: [523, 659, 784, 1046, 1319, 1568] };
+    if (tier === 'cursed') { [196, 185, 175, 165].forEach((f, i) => tone(f, 0.4, { type: 'sawtooth', vol: 0.1, to: f * 0.94, at: i * 0.18 })); noise(0.5, { vol: 0.25, cutoff: 500 }); return; }
+    (chords[tier] || chords.common).forEach((f, i) => tone(f, 0.7, { type: 'triangle', vol: 0.1, at: i * 0.06 }));
+    noise(0.4, { vol: 0.25, cutoff: 9000 });
+    if (tier === 'legendary') [1568, 2093, 2637].forEach((f, i) => tone(f, 0.5, { vol: 0.05, at: 0.35 + i * 0.08 }));
+  },
+  psych() { tone(1400, 0.25, { type: 'sawtooth', vol: 0.08, to: 120 }); noise(0.2, { vol: 0.3, cutoff: 2500, at: 0.05 }); [0.3, 0.5].forEach(at => tone(233, 0.18, { type: 'square', vol: 0.08, at })); },
+  honk() { tone(380, 0.18, { type: 'square', vol: 0.12, to: 340 }); tone(390, 0.25, { type: 'square', vol: 0.12, to: 350, at: 0.22 }); },
+  scope() { tone(2400, 0.05, { type: 'square', vol: 0.05 }); noise(0.05, { vol: 0.3, cutoff: 6000, at: 0.08 }); tone(180, 0.12, { type: 'square', vol: 0.08, at: 0.1 }); },
+  cock() { noise(0.05, { vol: 0.5, cutoff: 4000 }); tone(900, 0.04, { type: 'square', vol: 0.08 }); noise(0.06, { vol: 0.5, cutoff: 3000, at: 0.18 }); tone(500, 0.05, { type: 'square', vol: 0.08, at: 0.18 }); },
+  heartbeat() { tone(55, 0.16, { vol: 0.5, to: 35 }); tone(52, 0.18, { vol: 0.4, to: 32, at: 0.22 }); },
+  shot() { noise(0.5, { vol: 1, cutoff: 3500 }); tone(140, 0.35, { vol: 0.5, to: 40 }); noise(1.2, { vol: 0.25, cutoff: 700, at: 0.1 }); },
+  whiz() { tone(3000, 0.7, { vol: 0.05, to: 600 }); noise(0.7, { vol: 0.12, cutoff: 7000 }); },
+  headshot() { noise(0.15, { vol: 0.8, cutoff: 1500 }); tone(220, 0.2, { vol: 0.35, to: 60 }); [784, 988, 1175].forEach((f, i) => tone(f, 0.3, { type: 'square', vol: 0.06, at: 0.2 + i * 0.09 })); },
+  rocket() { noise(1.2, { vol: 0.4, cutoff: 1200 }); tone(80, 1.2, { type: 'sawtooth', vol: 0.12, to: 300 }); },
+  slip() { tone(900, 0.35, { vol: 0.12, to: 200 }); noise(0.3, { vol: 0.3, cutoff: 800, at: 0.35 }); tone(110, 0.25, { vol: 0.35, to: 50, at: 0.38 }); },
+  hiss() { noise(0.9, { vol: 0.25, cutoff: 9000 }); tone(140, 0.2, { type: 'sawtooth', vol: 0.06, at: 0.6 }); },
+  magnet() { tone(110, 0.9, { type: 'sawtooth', vol: 0.08, to: 220 }); tone(113, 0.9, { type: 'sawtooth', vol: 0.06, to: 226 }); },
+  ice() { [2637, 3136, 2349, 2794].forEach((f, i) => tone(f, 0.25, { vol: 0.05, at: i * 0.07 })); noise(0.4, { vol: 0.2, cutoff: 9000, at: 0.2 }); },
+  crown() { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.45, { type: 'sawtooth', vol: 0.07, at: i * 0.11 })); tone(1568, 0.8, { vol: 0.06, at: 0.45 }); },
+  steal() { [880, 660, 880, 660].forEach((f, i) => tone(f, 0.08, { type: 'triangle', vol: 0.1, at: i * 0.09 })); tone(300, 0.3, { vol: 0.08, to: 1200, at: 0.4 }); },
+  meteor() { noise(0.6, { vol: 0.25, cutoff: 1500 }); tone(700, 0.6, { vol: 0.06, to: 90 }); },
+  // Ghar Wapsi: a slow, crying violin line over a low drone.
+  violin() {
+    const notes = [[659, 0, 1.1], [587, 1.1, 0.6], [523, 1.7, 0.6], [494, 2.3, 1.2], [440, 3.5, 0.6], [523, 4.1, 0.6], [494, 4.7, 0.8], [440, 5.5, 2.2]];
+    notes.forEach(([f, at, d]) => bow(f, d + 0.15, { at, vol: 0.075 }));
+    bow(220, 7.6, { vol: 0.035 }); bow(165, 7.6, { vol: 0.025 });
+  },
+  rain() { noise(6, { vol: 0.07, cutoff: 5000 }); },
   win() { [523, 659, 784, 1046, 784, 1046].forEach((f, i) => tone(f, 0.22, { type: 'square', vol: 0.08, at: i * 0.13 })); },
 };
 
