@@ -86,6 +86,10 @@ const PENTA = (() => {
   return P;
 })();
 let G = CLASSIC;
+// The square layout for a board with n arms (4 or 5); useLayout also makes spot() and squareCenter() use it.
+export const layoutOf = n => (n === 5 ? PENTA : CLASSIC);
+export function useLayout(n) { G = layoutOf(n); return G; }
+export const YARD_SPOTS = SPOTS;
 
 // Centre of where token t of colour c sits at step p.
 export function spot(c, p, t) {
@@ -222,7 +226,7 @@ export class Board {
   useArms(n) {
     if (n === this.arms) return;
     this.arms = n;
-    G = n === 5 ? PENTA : CLASSIC;
+    useLayout(n);
     this.svg.setAttribute('viewBox', G.view);
     this.piecesEl.style.setProperty('--cells', G.view.split(' ')[2]); // piece size = one cell
     this.staticG.innerHTML = G.draw();
