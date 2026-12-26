@@ -53,6 +53,7 @@
         <button class="btn" type="submit">Join</button>
       </form>
       <button class="link" id="btn-rules">📜 How to play</button>
+      <button class="link" data-gang>🎭 Put YOUR friends in this game</button>
     </div>
   </section>
 
@@ -161,6 +162,17 @@
 
   <div class="modal" id="modal-info" hidden>
     <div class="sheet"><div id="info-body"></div><button class="btn primary" data-close>OK</button></div>
+  </div>
+
+  <!-- A test: nothing is sold yet, the game only counts who taps (countTap in js/net.js). -->
+  <div class="modal" id="modal-gang" hidden>
+    <div class="sheet">
+      <h3>🎭 Your gang in the game</h3>
+      <p>Ajay, Nav, Chechu, Vanshika and Liu are our gang. Want <b>your</b> five friends here instead? Their names, faces, weapons and inside jokes, on a private link for your group.</p>
+      <p><b>₹499 (about $6), one time.</b></p>
+      <button class="btn primary" id="btn-gang-want">🙋 I want this</button>
+      <button class="link" data-close>Not for me</button>
+    </div>
   </div>
 
   <div class="modal" id="modal-rules" hidden>

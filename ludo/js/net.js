@@ -20,6 +20,14 @@ function emulatorPort() {
 
 export const onlineReady = () => !!(firebaseConfig && firebaseConfig.databaseURL) || !!emulatorPort();
 
+// Counts a tap on the "your gang" offer ('seen' | 'open' | 'want') as a reaction in room OFFR,
+// a code newCode() can never make (no O). Plain REST, so a tap opens no live connection.
+// shortcut: anyone can post fake taps here, move to a real counter before money decisions hang on it.
+export const countTap = (e, u) => {
+  if (!firebaseConfig || !firebaseConfig.databaseURL || emulatorPort()) return;
+  fetch(`${firebaseConfig.databaseURL}/rooms/OFFR/reactions.json`, { method: 'POST', keepalive: true, body: JSON.stringify({ u, e, t: { '.sv': 'timestamp' } }) }).catch(() => {});
+};
+
 let fbPromise = null;
 function firebase() {
   if (!fbPromise) {

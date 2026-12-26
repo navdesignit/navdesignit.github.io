@@ -74,6 +74,7 @@ That's all: no sign-in setup and no billing. The free Spark plan allows 100 phon
 | Meme sound effects (vine boom, "Fatality!", "A few moments later", huh, oh man, whoa…) | `sounds/fx.mp3`: 14 clips cut from a meme sound pack, mapped to game moments in `FX` in `js/sound.js`; `fx(name)` plays one |
 | Screens and buttons | `index.html`, `style.css`, `js/app.js` |
 | Online rooms (Firebase) | `js/net.js` |
+| The "your gang" offer (a test: nothing is sold, it only counts taps) | text and price in `#modal-gang` in `index.html`; `countTap` in `js/net.js` saves `seen`, `open` and `want` under `rooms/OFFR/reactions` |
 
 `vendor/` holds an unmodified copy of the Firebase JS SDK 12.19.0 (Apache-2.0). Its one import is rewritten to a relative path, so the site doesn't depend on a CDN.
 
