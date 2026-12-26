@@ -6,7 +6,7 @@ import {
 } from './engine.js';
 import { CHARACTERS, CHAR_IDS, charForName, avatar, areBesties } from './characters.js';
 import { Board, TEAM, squareCenter } from './board.js';
-import { LocalRoom, OnlineRoom, onlineReady, validCode } from './net.js';
+import { LocalRoom, OnlineRoom, onlineReady, validCode, countTap } from './net.js';
 import { sfx, fx, buzz, unlock, isMuted, setMuted, playMeme, MEMES } from './sound.js';
 import { UNLOCKS } from './unlocks.js';
 import { playFinisher, KABOOMS, setFinisherEnv } from './finishers.js';
@@ -1157,6 +1157,7 @@ function showResults(st) {
     <div class="stack">
       ${host ? '<button class="btn big primary" id="btn-again">🔁 Play again</button>' : '<p class="waiting">Waiting for the host to start a rematch…</p>'}
       <button class="btn" id="btn-results-home">🏠 Home</button>
+      <button class="link" data-gang>🎭 Put YOUR friends in this game</button>
     </div>`;
   openModal('modal-results');
   sfx('win');
@@ -1244,6 +1245,13 @@ $('#form-code').onsubmit = e => {
 };
 $('#btn-rules').onclick = $('#btn-menu-rules').onclick = () => { closeModal('modal-menu'); openModal('modal-rules'); };
 $$('[data-home]').forEach(b => { b.onclick = goHome; });
+// The "your gang" offer is a test: it only counts taps, nothing is sold yet.
+document.addEventListener('click', e => { if (e.target.closest('[data-gang]')) { countTap('open', S.me); openModal('modal-gang'); } });
+$('#btn-gang-want').onclick = () => {
+  countTap('want', S.me);
+  closeModal('modal-gang');
+  info('<h3>🙌 Noted!</h3><p>This is not open yet. We are counting how many gangs want it, and nothing was charged.</p>');
+};
 $$('.modal').forEach(m => m.addEventListener('click', e => {
   if (e.target === m && m.id !== 'modal-results' && m.id !== 'modal-confirm') m.hidden = true;
   if (e.target.closest('[data-close]')) m.hidden = true;
@@ -1352,6 +1360,7 @@ $('#results').onclick = e => {
 
 renderParade();
 refreshHome();
+if (!store.get('al_gang_seen')) { store.set('al_gang_seen', 1); countTap('seen', S.me); } // once per phone: how many saw the offer
 const startCode = (params.get('room') || '').toUpperCase();
 if (validCode(startCode)) openRoom(startCode);
 
